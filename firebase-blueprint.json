@@ -522,6 +522,122 @@
         "updated_at": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "tenant_id", "nome", "ativo", "ordem", "metodo", "destino_departamento_id"]
+    },
+    "Assistente": {
+      "title": "Assistente",
+      "description": "Helpdesk assistant profile with perfil, assigned institutions, granular permissions, overrides, availability state, and active flag",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "agent_id": { "type": "string" },
+        "nome": { "type": "string" },
+        "email": { "type": "string" },
+        "perfil": { "type": "string", "enum": ["assistente", "assistente_senior", "coordenador"] },
+        "instituicoes": { "type": "array" },
+        "permissoes": { "type": "object" },
+        "sobreposicoes": { "type": "object" },
+        "estado": { "type": "string", "enum": ["disponivel", "ocupado", "ausente"] },
+        "activo": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nome", "email", "perfil", "instituicoes", "permissoes", "estado", "activo"]
+    },
+    "AssistenteAuditLog": {
+      "title": "AssistenteAuditLog",
+      "description": "Append-only immutable audit log of assistant consultations, guardian reveals, replies, escalations, and reviews (Superadmin read-only)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "assistente_uid": { "type": "string" },
+        "assistente_email": { "type": "string" },
+        "perfil": { "type": "string" },
+        "acao": { "type": "string" },
+        "instituicao_id": { "type": "string" },
+        "entidade": { "type": "string" },
+        "entidade_id": { "type": "string" },
+        "motivo": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "assistente_uid", "acao", "instituicao_id", "entidade", "timestamp"]
+    },
+    "SupportConversation": {
+      "title": "SupportConversation",
+      "description": "Real-time helpdesk conversation thread supporting AI handoff and team transfer",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "tenant_id": { "type": "string" },
+        "solicitante_id": { "type": "string" },
+        "assunto": { "type": "string" },
+        "estado": { "type": "string", "enum": ["activa", "em_espera", "encerrada"] },
+        "ia_a_responder": { "type": "boolean" },
+        "assistente_uid": { "type": "string" },
+        "ultima_interacao": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenant_id", "solicitante_id", "assunto", "estado", "ia_a_responder"]
+    },
+    "FaqSuggestion": {
+      "title": "FaqSuggestion",
+      "description": "Knowledge base article or correction suggestion submitted by assistants and reviewed by coordinators",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "tenant_id": { "type": "string" },
+        "tipo": { "type": "string", "enum": ["novo_artigo", "correccao_artigo"] },
+        "titulo": { "type": "string" },
+        "categoria_id": { "type": "string" },
+        "estado": { "type": "string", "enum": ["pendente", "aprovada", "rejeitada"] },
+        "autor_uid": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenant_id", "tipo", "titulo", "categoria_id", "estado", "autor_uid"]
+    },
+    "TenantWebhook": {
+      "title": "TenantWebhook",
+      "description": "Tenant-isolated n8n studio webhook endpoint configuration (secrets remain server-only in support_ai_webhook_secrets)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "tenant_id": { "type": "string" },
+        "nome": { "type": "string" },
+        "direcao": { "type": "string", "enum": ["entrada", "saida"] },
+        "url": { "type": "string" },
+        "secret_hint": { "type": "string" },
+        "ativo": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenant_id", "nome", "direcao", "url", "ativo"]
+    },
+    "TenantPlugin": {
+      "title": "TenantPlugin",
+      "description": "Tenant-isolated n8n studio plugin/extension connector metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "tenant_id": { "type": "string" },
+        "nome": { "type": "string" },
+        "tipo": { "type": "string", "enum": ["webhook_connector", "google_sheets", "whatsapp_gateway", "crm_sync", "custom_api"] },
+        "versao": { "type": "string" },
+        "ativo": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenant_id", "nome", "tipo", "ativo"]
+    },
+    "WorkflowVersion": {
+      "title": "WorkflowVersion",
+      "description": "Saved draft or published version snapshot of an AI agent n8n visual workflow",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "agent_id": { "type": "string" },
+        "tenant_id": { "type": "string" },
+        "version_number": { "type": "number" },
+        "label": { "type": "string" },
+        "is_draft": { "type": "boolean" },
+        "workflow": { "type": "object" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "agent_id", "tenant_id", "version_number", "label", "workflow"]
     }
   },
   "firestore": {
@@ -644,6 +760,38 @@
     "/support_distribution_rules/{id}": {
       "schema": { "$ref": "#/entities/SupportDistributionRule" },
       "description": "Automated support ticket distribution rules and round-robin cursors"
+    },
+    "/assistentes/{uid}": {
+      "schema": { "$ref": "#/entities/Assistente" },
+      "description": "Assistant Portal role profiles, assigned institutions, permissions, overrides, and live availability state"
+    },
+    "/assistente_audit_logs/{id}": {
+      "schema": { "$ref": "#/entities/AssistenteAuditLog" },
+      "description": "Append-only audit trail for assistant portal consultations and actions (Superadmin read-only)"
+    },
+    "/conversas/{id}": {
+      "schema": { "$ref": "#/entities/SupportConversation" },
+      "description": "Live helpdesk conversations with AI handoff and assistant transfers"
+    },
+    "/conversa_mensagens/{id}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Messages belonging to live support conversations"
+    },
+    "/faq_sugestoes/{id}": {
+      "schema": { "$ref": "#/entities/FaqSuggestion" },
+      "description": "Knowledge base suggestions pending coordinator or superadmin approval"
+    },
+    "/support_ai_webhooks/{id}": {
+      "schema": { "$ref": "#/entities/TenantWebhook" },
+      "description": "Tenant-isolated workflow webhooks (public metadata only)"
+    },
+    "/support_ai_plugins/{id}": {
+      "schema": { "$ref": "#/entities/TenantPlugin" },
+      "description": "Tenant-isolated workflow plugins and extensions"
+    },
+    "/support_ai_workflow_versions/{id}": {
+      "schema": { "$ref": "#/entities/WorkflowVersion" },
+      "description": "Version and draft snapshots for n8n agent workflows"
     }
   }
 }

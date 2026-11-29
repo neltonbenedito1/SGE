@@ -34,6 +34,13 @@ export interface AtividadesModuleProps {
   globalCategories?: any[];
   onRefreshData: () => void;
   showNotification?: (msg: string, type: 'sucesso' | 'erro' | 'info') => void;
+  assistantConfig?: {
+    enabled: boolean;
+    perfil: 'assistente' | 'assistente_senior' | 'coordenador';
+    assignedInstitutions: string[];
+    canAssignOthers: boolean;
+    canViewTeam: boolean;
+  };
 }
 
 const ITEMS_PER_PAGE = 25;
@@ -64,10 +71,13 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
   faturas = [],
   globalCategories = [],
   onRefreshData,
-  showNotification
+  showNotification,
+  assistantConfig
 }) => {
   // Navigation & Tabs: 'ativas' | 'minhas' | 'concluidas' | 'docs_api'
-  const [activeTab, setActiveTab] = useState<'ativas' | 'minhas' | 'concluidas' | 'docs_api'>('ativas');
+  const [activeTab, setActiveTab] = useState<'ativas' | 'minhas' | 'concluidas' | 'docs_api'>(
+    assistantConfig?.enabled && !assistantConfig.canViewTeam ? 'minhas' : 'ativas'
+  );
 
   // Filtering & Searching
   const [searchTerm, setSearchTerm] = useState('');
@@ -123,9 +133,10 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
   const currentUserName = loggedInUser?.nome || loggedInUser?.name || loggedInUser?.email || 'Utilizador do Sistema';
   const currentUserEmail = (loggedInUser?.email || '').toLowerCase().trim();
   const normRole = (currentUserRole || loggedInUser?.tipo || loggedInUser?.role || '').toLowerCase().trim();
+  const isAssistantMode = Boolean(assistantConfig?.enabled);
 
-  const isAdmin = normRole === 'admin' || normRole === 'administrador' || normRole === 'suporte';
-  const isDirector = normRole === 'director' || normRole === 'diretor' || normRole === 'gestor';
+  const isAdmin = !isAssistantMode && (normRole === 'admin' || normRole === 'administrador');
+  const isDirector = !isAssistantMode && (normRole === 'director' || normRole === 'diretor' || normRole === 'gestor');
   const isDocente = normRole === 'docente' || normRole === 'professor' || normRole.includes('professor');
   const isEstudante = normRole === 'estudante' || normRole === 'aluno' || normRole.includes('estudante');
   const isPai = normRole === 'pai' || normRole === 'encarregado' || normRole.includes('encarregado');
@@ -412,20 +423,28 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
 
   // Check Category Hierarchy Visibility
   const checkIsCategoryVisible = useCallback((act: ActividadePendente): boolean => {
+    if (isAssistantMode) {
+      const assigned = assistantConfig?.assignedInstitutions || [];
+      if (assigned.length > 0 && !assigned.includes('*') && act.tenant_id && !assigned.includes(act.tenant_id)) {
+        return false;
+      }
+      if (checkIsDirectlyResponsible(act)) return true;
+      return Boolean(assistantConfig?.canViewTeam);
+    }
     if (isAdmin) return true; // Administrator sees everything
     if (checkIsDirectlyResponsible(act)) return true; // Direct assignment is always visible to assignee
 
     if (!act.categoria_atribuicao || act.categoria_atribuicao === 'Todos') return true;
 
     return checkUserCategoryMatch(act.categoria_atribuicao);
-  }, [isAdmin, checkIsDirectlyResponsible, checkUserCategoryMatch]);
+  }, [isAssistantMode, assistantConfig, isAdmin, checkIsDirectlyResponsible, checkUserCategoryMatch]);
 
   // Check if current logged-in user can complete the activity
   // Rule: session.user_id === activity.responsavel_id OR isAdmin
   const canUserCompleteActivity = useCallback((act: ActividadePendente): boolean => {
-    if (isAdmin) return true;
+    if (isAdmin || (isAssistantMode && assistantConfig?.canViewTeam)) return true;
     return checkIsDirectlyResponsible(act);
-  }, [isAdmin, checkIsDirectlyResponsible]);
+  }, [isAdmin, isAssistantMode, assistantConfig, checkIsDirectlyResponsible]);
 
   // Filtered lists by Tab & Hierarchy
   const { activeActivities, minhasActivities, completedActivities, minhasCountActive, minhasCountCompleted } = useMemo(() => {
@@ -634,7 +653,7 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
 
   // --- REAL-TIME AUTOMATIC SCAN ENGINE (SEM BOTÃO MANUAL) ---
   const runAutomaticScanSilently = useCallback(async () => {
-    if (isScanning || isFirestoreQuotaExhausted()) return;
+    if (isAssistantMode || isScanning || isFirestoreQuotaExhausted()) return;
     setIsScanning(true);
 
     try {
@@ -972,6 +991,7 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
 
   // Atualização orientada a eventos (visibilidade/online/refresh) em vez de polling contínuo
   useEffect(() => {
+    if (isAssistantMode) return;
     const triggerScanIfDue = (force = false) => {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -1049,10 +1069,10 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
     }
 
     // Resolve user name dynamically from user_id if chosen
-    let targetUserId = formResponsavelId;
-    let targetUserName = formResponsavelNome;
+    let targetUserId = isAssistantMode && !assistantConfig?.canAssignOthers ? currentUserId : formResponsavelId;
+    let targetUserName = isAssistantMode && !assistantConfig?.canAssignOthers ? currentUserName : formResponsavelNome;
 
-    if (targetUserId) {
+    if (targetUserId && (!isAssistantMode || assistantConfig?.canAssignOthers)) {
       targetUserName = resolveUserName(targetUserId, targetUserName);
     } else {
       targetUserId = currentUserId;
@@ -1377,10 +1397,12 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
             <div>
               <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 Gestão de Actividades
-                <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300 flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  Varredura em Tempo Real
-                </span>
+                {!isAssistantMode && (
+                  <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300 flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    Varredura em Tempo Real
+                  </span>
+                )}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Centralização de tarefas com controle hierárquico, resolução dinâmica de responsáveis e auditoria de conclusão
@@ -1390,10 +1412,12 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
 
           {/* Top Actions */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="text-[11px] text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-3 py-2 rounded-xl border border-slate-200/50 dark:border-slate-800 flex items-center gap-1.5">
-              <RotateCw className={`w-3 h-3 text-indigo-500 ${isScanning ? 'animate-spin' : ''}`} />
-              <span>{isScanning ? 'A varrer sistema...' : `Auto-varredura: ${lastScanTime || 'Ativa'}`}</span>
-            </div>
+            {!isAssistantMode && (
+              <div className="text-[11px] text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-3 py-2 rounded-xl border border-slate-200/50 dark:border-slate-800 flex items-center gap-1.5">
+                <RotateCw className={`w-3 h-3 text-indigo-500 ${isScanning ? 'animate-spin' : ''}`} />
+                <span>{isScanning ? 'A varrer sistema...' : `Auto-varredura: ${lastScanTime || 'Ativa'}`}</span>
+              </div>
+            )}
 
             <button
               onClick={handleOpenCreateModal}
@@ -1500,28 +1524,32 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
               </span>
             </button>
 
-            <button
-              onClick={() => setActiveTab('docs_api')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-2 ${
-                activeTab === 'docs_api'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5 text-indigo-500" />
-              Documentação & Testes
-            </button>
+            {!isAssistantMode && (
+              <button
+                onClick={() => setActiveTab('docs_api')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-2 ${
+                  activeTab === 'docs_api'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5 text-indigo-500" />
+                Documentação & Testes
+              </button>
+            )}
           </div>
 
           {/* Test Suite Trigger */}
-          <button
-            onClick={runSelfVerificationTests}
-            disabled={isTesting}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer disabled:opacity-50 shrink-0"
-          >
-            <TestTube className={`w-3.5 h-3.5 text-indigo-500 ${isTesting ? 'animate-bounce' : ''}`} />
-            {isTesting ? 'A Executar Testes...' : 'Executar Testes Automáticos'}
-          </button>
+          {!isAssistantMode && (
+            <button
+              onClick={runSelfVerificationTests}
+              disabled={isTesting}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <TestTube className={`w-3.5 h-3.5 text-indigo-500 ${isTesting ? 'animate-bounce' : ''}`} />
+              {isTesting ? 'A Executar Testes...' : 'Executar Testes Automáticos'}
+            </button>
+          )}
         </div>
 
         {/* Filters (only for Activas / Minhas / Concluidas) */}
@@ -2335,40 +2363,46 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Atribuir a Utilizador Específico (Vincular por ID)
                 </label>
-                <select
-                  value={formResponsavelId}
-                  onChange={e => {
-                    setFormResponsavelId(e.target.value);
-                    const nameResolved = resolveUserName(e.target.value);
-                    setFormResponsavelNome(nameResolved);
-                  }}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none cursor-pointer"
-                >
-                  <option value="">Minha Conta ({currentUserName})</option>
-                  {tenantUsers
-                    .filter(u => {
-                      if (!formCategoria || formCategoria === 'Todos') return true;
-                      const catObj = globalCategories.find((c: any) => c.nome === formCategoria || c.codigo === formCategoria || c.id === formCategoria);
-                      const catCode = catObj?.codigo || catObj?.id || formCategoria.toLowerCase();
-                      const userRole = (u.tipo || u.role || '').toLowerCase();
-                      return userRole.includes(catCode.toLowerCase()) || catCode.toLowerCase().includes(userRole) || (u.cargo || '').toLowerCase().includes(formCategoria.toLowerCase());
-                    })
-                    .map(u => (
-                      <option key={`usr-${u.id || u.user_id}`} value={u.id || u.user_id}>
-                        {u.nome || u.name || u.email} ({u.tipo || u.role || 'Utilizador'})
+                {isAssistantMode && !assistantConfig?.canAssignOthers ? (
+                  <div className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-xs">
+                    {currentUserName} (Atribuída a si)
+                  </div>
+                ) : (
+                  <select
+                    value={formResponsavelId}
+                    onChange={e => {
+                      setFormResponsavelId(e.target.value);
+                      const nameResolved = resolveUserName(e.target.value);
+                      setFormResponsavelNome(nameResolved);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none cursor-pointer"
+                  >
+                    <option value="">Minha Conta ({currentUserName})</option>
+                    {tenantUsers
+                      .filter(u => {
+                        if (!formCategoria || formCategoria === 'Todos') return true;
+                        const catObj = globalCategories.find((c: any) => c.nome === formCategoria || c.codigo === formCategoria || c.id === formCategoria);
+                        const catCode = catObj?.codigo || catObj?.id || formCategoria.toLowerCase();
+                        const userRole = (u.tipo || u.role || '').toLowerCase();
+                        return userRole.includes(catCode.toLowerCase()) || catCode.toLowerCase().includes(userRole) || (u.cargo || '').toLowerCase().includes(formCategoria.toLowerCase());
+                      })
+                      .map(u => (
+                        <option key={`usr-${u.id || u.user_id}`} value={u.id || u.user_id}>
+                          {u.nome || u.name || u.email} ({u.tipo || u.role || 'Utilizador'})
+                        </option>
+                      ))}
+                    {!isAssistantMode && (formCategoria === 'Todos' || formCategoria === 'Professores' || formCategoria.toLowerCase().includes('docent') || formCategoria.toLowerCase().includes('prof')) && teachers.map(t => (
+                      <option key={`doc-${t.id}`} value={t.user_id || t.id}>
+                        Docente: {t.nome}
                       </option>
                     ))}
-                  {(formCategoria === 'Todos' || formCategoria === 'Professores' || formCategoria.toLowerCase().includes('docent') || formCategoria.toLowerCase().includes('prof')) && teachers.map(t => (
-                    <option key={`doc-${t.id}`} value={t.user_id || t.id}>
-                      Docente: {t.nome}
-                    </option>
-                  ))}
-                  {(formCategoria === 'Todos' || formCategoria === 'Estudantes' || formCategoria.toLowerCase().includes('estudant') || formCategoria.toLowerCase().includes('alun')) && students.map(s => (
-                    <option key={`est-${s.id}`} value={s.user_id || s.id}>
-                      Estudante: {s.nome}
-                    </option>
-                  ))}
-                </select>
+                    {!isAssistantMode && (formCategoria === 'Todos' || formCategoria === 'Estudantes' || formCategoria.toLowerCase().includes('estudant') || formCategoria.toLowerCase().includes('alun')) && students.map(s => (
+                      <option key={`est-${s.id}`} value={s.user_id || s.id}>
+                        Estudante: {s.nome}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               {/* Data Prazo */}

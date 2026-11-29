@@ -71,7 +71,7 @@ interface AssistantManagementModuleProps {
   onNavigateSubTab?: (tab: AssistantSubTab) => void;
   showNotification?: (message: string, type?: 'sucesso' | 'erro' | 'info') => void;
   supportContext?: SupportContextSnapshot | null;
-  tenantsList?: Array<{ id: string; nome: string }>;
+  tenantsList?: Array<{ id: string; nome: string; plano_id?: string; plano_nome?: string }>;
 }
 
 async function buildAdminHeaders(includeJson = true, idempotencyKey?: string): Promise<Record<string, string>> {
@@ -256,6 +256,13 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
   const [matrixPerms, setMatrixPerms] = useState<SupportPermissionSet>(DEFAULT_ROLE_PERMISSIONS.assistente);
   const [matrixLoading, setMatrixLoading] = useState(false);
   const [matrixSaving, setMatrixSaving] = useState(false);
+
+  // Status deactivation confirmation modal
+  const [statusConfirmTarget, setStatusConfirmTarget] = useState<{
+    agent: SupportAgent;
+    nextStatus: SupportAgentStatus;
+  } | null>(null);
+  const [statusUpdating, setStatusUpdating] = useState(false);
 
   // Credential Reset Modal
   const [credTarget, setCredTarget] = useState<SupportAgent | null>(null);
@@ -450,6 +457,7 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
         setCredTarget(null);
         setHistoryTarget(null);
         setDeleteTarget(null);
+        setStatusConfirmTarget(null);
         setModalError('');
       }
     };
@@ -718,7 +726,8 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
     }
   };
 
-  const handleQuickStatusChange = async (agent: SupportAgent, nextStatus: SupportAgentStatus) => {
+  const executeQuickStatusChange = async (agent: SupportAgent, nextStatus: SupportAgentStatus) => {
+    setStatusUpdating(true);
     setErrorMsg('');
     try {
       const headers = await buildAdminHeaders(true);
@@ -731,10 +740,21 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || data.message || 'Erro ao actualizar estado.');
       notify(`Estado alterado para ${t(`assistant.status_${nextStatus}`)}.`, 'sucesso');
+      setStatusConfirmTarget(null);
       await Promise.all([fetchStaff(), fetchDepartments(), fetchOverview(), fetchAllStaffForMatrix()]);
     } catch (err: any) {
       setErrorMsg(err.message || 'Erro ao actualizar estado.');
+    } finally {
+      setStatusUpdating(false);
     }
+  };
+
+  const handleQuickStatusChange = async (agent: SupportAgent, nextStatus: SupportAgentStatus) => {
+    if (agent.estado === 'activo' && nextStatus !== 'activo') {
+      setStatusConfirmTarget({ agent, nextStatus });
+      return;
+    }
+    await executeQuickStatusChange(agent, nextStatus);
   };
 
   const handleSaveMatrixPermissions = async () => {
@@ -1179,7 +1199,7 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
                         </p>
                       </td>
                       <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300 font-medium">
-                        {t(`assistant.role_${agent.funcao}`)}
+                        {t(`assistant.role_${agent.funcao || 'assistente'}`)}
                       </td>
                       <td className="py-3.5 px-4">
                         {canManageTeam ? (
@@ -1577,6 +1597,7 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
           ) : null}
         </div>
       )}
+
     </div>
   );
 
@@ -1658,6 +1679,7 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
                 <ShieldCheck className="w-4 h-4" />
                 <span>{t('assistant.tab_permissions')}</span>
               </button>
+
             </div>
 
             {overview && (
@@ -1991,6 +2013,15 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
                   </select>
                 </div>
               </div>
+
+              {editingStaff && editingStaff.estado === 'activo' && staffStatus !== 'activo' && (
+                <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    Atenção: ao guardar com este estado, todas as sessões e tokens serão revogados imediatamente e os tickets abertos deste assistente regressam à fila Por atribuir.
+                  </span>
+                </div>
+              )}
 
               {/* Authorized Departments */}
               <div>
@@ -2386,6 +2417,42 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
                 className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 {deleting ? t('loading') : t('assistant.action_delete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: DEACTIVATION CONFIRMATION */}
+      {statusConfirmTarget && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setStatusConfirmTarget(null);
+          }}
+          className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]"
+        >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Confirmar desactivação do assistente
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Ao alterar o estado de {statusConfirmTarget.agent.nome} para {t(`assistant.status_${statusConfirmTarget.nextStatus}`)}, todas as sessões e tokens activos são revogados imediatamente e os tickets em curso voltam para a fila Por atribuir.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setStatusConfirmTarget(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                {t('assistant.action_cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={statusUpdating}
+                onClick={() => executeQuickStatusChange(statusConfirmTarget.agent, statusConfirmTarget.nextStatus)}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {statusUpdating ? t('loading') : 'Confirmar alteração'}
               </button>
             </div>
           </div>

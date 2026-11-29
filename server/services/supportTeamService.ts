@@ -1162,6 +1162,15 @@ export async function updateSupportAgentAvailability(
     { merge: true }
   );
 
+  if (before.uid) {
+    const mappedEstado = disponibilidade === 'online' ? 'disponivel' : disponibilidade === 'ocupado' ? 'ocupado' : 'ausente';
+    await db
+      .collection('assistentes')
+      .doc(before.uid)
+      .set({ estado: mappedEstado, updated_at: nowIso, updated_by: actor.email || actor.uid }, { merge: true })
+      .catch(() => {});
+  }
+
   await recordAuditLog({
     actor_id: actor.uid,
     actor_email: actor.email,

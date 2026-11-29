@@ -8,6 +8,7 @@ import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, si
 import { 
   initializeFirestore,
   memoryLocalCache,
+  setLogLevel,
   collection, 
   doc, 
   getDocs, 
@@ -16,6 +17,10 @@ import {
 } from "firebase/firestore";
 import configData from "../../firebase-applet-config.json";
 import { isFirestoreQuotaExhausted, markFirestoreQuotaExhausted, isQuotaError } from "./localDb";
+
+// Silence internal Firestore SDK info/warn diagnostics (such as Watch BloomFilter fallback notices)
+// while preserving real ERROR-level diagnostics and application-level Firestore error handling.
+setLogLevel('error');
 
 const firebaseConfig = {
   apiKey: configData.apiKey,
@@ -39,6 +44,54 @@ export const db = initializeFirestore(
 );
 
 export const auth = getAuth(app);
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
 
 /**
  * Register user account in Firebase Authentication if not already registered.

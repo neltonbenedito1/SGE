@@ -6387,22 +6387,25 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
         // 2. Class / Turma match
         const isTurmaTarget = targetTurmaId ? userTurmaIds.has(targetTurmaId) : false;
 
-        // 3. Role-based broad match
+        // 3. Role-based broad match (skip role broadcast for personal ticket notifications targeted at a specific user)
         const destRole = (data.destinatario_role || (destId === 'todos' ? 'todos' : (destId === 'admin' ? 'admin' : (destId === currentTenantId ? 'admin' : '')))).toLowerCase();
+        const isPersonalTicketNotif = Boolean(data.ticket_id) && Boolean(destId) && destId !== 'todos' && destId !== 'admin' && destId !== currentTenantId;
 
         let isRoleMatch = false;
-        if (destRole === 'todos' || destId === 'todos') {
-          isRoleMatch = true;
-        } else if (isUserAdmin && (destRole === 'admin' || destRole === 'director' || destRole === 'gestor')) {
-          isRoleMatch = true;
-        } else if (isUserDocente && (destRole === 'docente' || destRole === 'professor')) {
-          isRoleMatch = true;
-        } else if (isUserEstudante && (destRole === 'estudante' || destRole === 'aluno')) {
-          isRoleMatch = true;
-        } else if (isUserPai && (destRole === 'pai' || destRole === 'encarregado')) {
-          isRoleMatch = true;
-        } else if (destRole === userRole) {
-          isRoleMatch = true;
+        if (!isPersonalTicketNotif) {
+          if (destRole === 'todos' || destId === 'todos') {
+            isRoleMatch = true;
+          } else if (isUserAdmin && (destRole === 'admin' || destRole === 'director' || destRole === 'gestor')) {
+            isRoleMatch = true;
+          } else if (isUserDocente && (destRole === 'docente' || destRole === 'professor')) {
+            isRoleMatch = true;
+          } else if (isUserEstudante && (destRole === 'estudante' || destRole === 'aluno')) {
+            isRoleMatch = true;
+          } else if (isUserPai && (destRole === 'pai' || destRole === 'encarregado')) {
+            isRoleMatch = true;
+          } else if (destRole === userRole) {
+            isRoleMatch = true;
+          }
         }
 
         // Deliver if directly addressed, or if it belongs to tenant and matches user turma/role
@@ -6444,15 +6447,19 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
             
             const isTurmaTarget = targetTurmaId ? userTurmaIds.has(targetTurmaId) : false;
             
+            const isPersonalTicketNotif = Boolean(data.ticket_id) && Boolean(destId) && destId !== 'todos' && destId !== 'admin' && destId !== currentTenantId;
             let isRoleMatch = false;
-            if (destRole === 'todos' || destId === 'todos') isRoleMatch = true;
-            else if (isUserAdmin && (destRole === 'admin' || destRole === 'director')) isRoleMatch = true;
-            else if (isUserDocente && destRole === 'docente') isRoleMatch = true;
-            else if (isUserEstudante && destRole === 'estudante') isRoleMatch = true;
-            else if (isUserPai && destRole === 'pai') isRoleMatch = true;
+            if (!isPersonalTicketNotif) {
+              if (destRole === 'todos' || destId === 'todos') isRoleMatch = true;
+              else if (isUserAdmin && (destRole === 'admin' || destRole === 'director')) isRoleMatch = true;
+              else if (isUserDocente && destRole === 'docente') isRoleMatch = true;
+              else if (isUserEstudante && destRole === 'estudante') isRoleMatch = true;
+              else if (isUserPai && destRole === 'pai') isRoleMatch = true;
+            }
 
             // If it's a generic administrative notification (província, escola, turma, classe, etc) and user is admin, suppress the push toast to avoid duplicate popup
-            if (isUserAdmin && (destRole === 'admin' || destId === currentTenantId)) {
+            // Always allow real-time toast for direct support ticket notifications
+            if (isUserAdmin && (destRole === 'admin' || destId === currentTenantId) && !(data.ticket_id && isDirectTarget)) {
               return;
             }
 

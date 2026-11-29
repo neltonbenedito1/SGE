@@ -17,11 +17,35 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { AuthenticatedUser, getFirestoreInstance } from '../middleware/auth';
 import { recordAuditLog } from '../security/audit';
 import { timingSafeCompare } from '../security/authManager';
+import { decryptField, encryptField } from '../security/fieldEncryption';
+import {
+  AI_PROVIDER_ENV_VARS,
+  getAiModelSpec,
+  type AiModelSpec,
+  type AiProviderId,
+} from '../../src/shared/aiModels';
 import { canRoleViewArticle, extractPlainText, normalizeTextForSearch } from './faqService';
 import { recalculateSupportAgentLoad } from './supportTicketService';
+import { listSupportDepartments } from './supportTeamService';
+import {
+  emitRequesterForwardingNotification,
+  isGenericDefaultDepartment,
+  pickBestHumanSpecialistForArea,
+  resolveBestDepartmentForTicket,
+} from './supportDistributionService';
+import {
+  executeN8nWorkflowGraph,
+  executeSingleWorkflowNode,
+  isN8nWorkflowConfigured,
+} from './supportWorkflowEngine';
+import { validateWorkflowGraph } from '../../src/shared/workflowValidation';
+import { createWorkflowVersionSnapshot } from './workflowResourcesService';
 import type {
   FaqArticle,
   FaqVisibilidade,
+  N8nNodeExecutionTrace,
+  N8nWorkflowDefinition,
+  N8nWorkflowExecutionResult,
   SupportAgent,
   SupportAgentStatus,
   SupportAiAgentConfig,
@@ -38,6 +62,7 @@ import type {
 
 const AGENTS_COL = 'support_agents';
 const AI_CONFIGS_COL = 'ai_agent_configs';
+const AI_SECRETS_COL = 'ai_agent_secrets';
 const DEPARTMENTS_COL = 'support_departments';
 const TICKETS_COL = 'support_tickets';
 const MESSAGES_COL = 'support_messages';
@@ -61,18 +86,117 @@ export class SupportAiError extends Error {
 }
 
 export function getAiProviderStatus(): SupportAiProviderStatus {
+  const configuredEnvProviders = (Object.entries(AI_PROVIDER_ENV_VARS) as Array<[AiProviderId, string]>)
+    .filter(([, envName]) => Boolean((process.env[envName] || '').trim()))
+    .map(([providerId]) => providerId);
+
   return {
     geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
     n8nSecretConfigured: Boolean((process.env.N8N_WEBHOOK_SECRET || '').trim()),
     defaultModel: DEFAULT_AI_MODEL,
+    configuredEnvProviders,
   };
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+function buildApiKeyHint(rawKey: string): string {
+  const clean = rawKey.trim();
+  if (!clean) return '';
+  if (clean.length <= 10) return '••••';
+  return `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+}
+
+async function saveAgentApiKey(
+  agentId: string,
+  provider: AiProviderId,
+  rawKey: string
+): Promise<{ provedor: AiProviderId; api_key_configurada: boolean; api_key_hint: string }> {
+  const clean = rawKey.trim();
+  const hint = buildApiKeyHint(clean);
+  const encrypted = encryptField(clean);
+  const db = getFirestoreInstance();
+  await db.collection(AI_SECRETS_COL).doc(agentId).set({
+    agent_id: agentId,
+    provedor: provider,
+    encrypted_key: encrypted,
+    hint,
+    updated_at: new Date().toISOString(),
+  });
+  return {
+    provedor: provider,
+    api_key_configurada: true,
+    api_key_hint: hint,
+  };
+}
+
+async function clearAgentApiKey(agentId: string): Promise<void> {
+  const db = getFirestoreInstance();
+  await db.collection(AI_SECRETS_COL).doc(agentId).delete().catch(() => {});
+}
+
+interface SecretMetaInfo {
+  provedor?: AiProviderId;
+  api_key_configurada: boolean;
+  api_key_hint: string | null;
+}
+
+async function getAgentSecretsMetaMap(): Promise<Map<string, SecretMetaInfo>> {
+  const map = new Map<string, SecretMetaInfo>();
+  try {
+    const db = getFirestoreInstance();
+    const snap = await db.collection(AI_SECRETS_COL).get();
+    for (const d of snap.docs) {
+      const data = d.data() || {};
+      if (data.encrypted_key) {
+        map.set(d.id, {
+          provedor: data.provedor as AiProviderId | undefined,
+          api_key_configurada: true,
+          api_key_hint: data.hint ? String(data.hint) : '••••',
+        });
+      }
+    }
+  } catch {}
+  return map;
+}
+
+async function getAgentSecretMeta(agentId: string): Promise<SecretMetaInfo> {
+  try {
+    const db = getFirestoreInstance();
+    const snap = await db.collection(AI_SECRETS_COL).doc(agentId).get();
+    if (snap.exists) {
+      const data = snap.data() || {};
+      if (data.encrypted_key) {
+        return {
+          provedor: data.provedor as AiProviderId | undefined,
+          api_key_configurada: true,
+          api_key_hint: data.hint ? String(data.hint) : '••••',
+        };
+      }
+    }
+  } catch {}
+  return { api_key_configurada: false, api_key_hint: null };
+}
+
+async function resolveEffectiveApiKey(agentId: string, modelSpec: AiModelSpec): Promise<string> {
+  try {
+    const db = getFirestoreInstance();
+    const snap = await db.collection(AI_SECRETS_COL).doc(agentId).get();
+    if (snap.exists) {
+      const data = snap.data() || {};
+      if (data.encrypted_key && (!data.provedor || data.provedor === modelSpec.provider)) {
+        const plain = decryptField(String(data.encrypted_key));
+        if (plain && plain !== '[DADO PROTEGIDO]') {
+          return plain.trim();
+        }
+      }
+    }
+  } catch {}
+  return (process.env[modelSpec.apiKeyEnvVar] || '').trim();
+}
+
+function getGeminiClient(apiKey: string, modelSpec: AiModelSpec): GoogleGenAI {
   if (!apiKey) {
     throw new SupportAiError(
-      'Serviço Gemini AI indisponível: variável GEMINI_API_KEY não configurada no servidor.',
+      `Serviço ${modelSpec.providerLabel} indisponível: configure a chave de API do agente ou a variável ${modelSpec.apiKeyEnvVar} no servidor.`,
       'ai_provider_unconfigured',
       422
     );
@@ -194,13 +318,33 @@ async function saveIdempotentResult(scope: string, key: string | undefined, resu
   } catch {}
 }
 
-function mapAiConfigDoc(id: string, data: any, deptNameMap?: Map<string, string>): SupportAiAgentConfig {
+function isN8nAgentConfigured(webhookUrl?: string, workflow?: N8nWorkflowDefinition | null): boolean {
+  return Boolean(String(webhookUrl || '').trim()) || isN8nWorkflowConfigured(workflow);
+}
+
+function mapAiConfigDoc(
+  id: string,
+  data: any,
+  deptNameMap?: Map<string, string>,
+  secretMeta?: SecretMetaInfo
+): SupportAiAgentConfig {
   const fbDeptId = data.fallback_departamento_id ? String(data.fallback_departamento_id) : '';
+  const modelo = String(data.modelo || DEFAULT_AI_MODEL).trim() || DEFAULT_AI_MODEL;
+  const spec = getAiModelSpec(modelo);
+  const workflow: N8nWorkflowDefinition | null =
+    data.n8n_workflow && typeof data.n8n_workflow === 'object' ? (data.n8n_workflow as N8nWorkflowDefinition) : null;
+  const keyConfiguredForModel = Boolean(
+    secretMeta?.api_key_configurada && (!secretMeta.provedor || secretMeta.provedor === spec.provider)
+  );
+
   return {
     id,
     agent_id: String(data.agent_id || id),
     tenant_id: String(data.tenant_id || 'global'),
-    modelo: (data.modelo === 'gemini-3.1-flash-lite' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen') as SupportAiModel,
+    modelo,
+    provedor: spec.provider,
+    api_key_configurada: keyConfiguredForModel,
+    api_key_hint: keyConfiguredForModel ? secretMeta?.api_key_hint || '••••' : null,
     modo_execucao: (['gemini_direct', 'n8n_webhook', 'hibrido'].includes(data.modo_execucao)
       ? data.modo_execucao
       : 'gemini_direct') as SupportAiExecutionMode,
@@ -215,6 +359,8 @@ function mapAiConfigDoc(id: string, data: any, deptNameMap?: Map<string, string>
       ? data.palavras_chave_escalonamento.map(String).filter(Boolean)
       : ['humano', 'urgente', 'reclamação'],
     n8n_webhook_url: data.n8n_webhook_url ? String(data.n8n_webhook_url) : '',
+    n8n_workflow: workflow,
+    n8n_workflow_configurado: isN8nWorkflowConfigured(workflow),
     fallback_departamento_id: fbDeptId,
     fallback_departamento_nome: (fbDeptId && deptNameMap?.get(fbDeptId)) || String(data.fallback_departamento_nome || ''),
     total_interacoes: Number(data.total_interacoes ?? 0),
@@ -276,10 +422,11 @@ export async function listSupportAiAgents(params?: {
   providerStatus: SupportAiProviderStatus;
 }> {
   const db = getFirestoreInstance();
-  const [agentSnap, cfgSnap, deptSnap] = await Promise.all([
+  const [agentSnap, cfgSnap, deptSnap, secretsMap] = await Promise.all([
     db.collection(AGENTS_COL).get(),
     db.collection(AI_CONFIGS_COL).get(),
     db.collection(DEPARTMENTS_COL).get(),
+    getAgentSecretsMetaMap(),
   ]);
 
   const deptNameMap = new Map<string, string>();
@@ -291,7 +438,7 @@ export async function listSupportAiAgents(params?: {
   for (const c of cfgSnap.docs) {
     const data = c.data() || {};
     const aid = String(data.agent_id || c.id);
-    cfgMap.set(aid, mapAiConfigDoc(c.id, data, deptNameMap));
+    cfgMap.set(aid, mapAiConfigDoc(c.id, data, deptNameMap, secretsMap.get(aid)));
   }
 
   const items: SupportAiAgentWithConfig[] = [];
@@ -304,7 +451,12 @@ export async function listSupportAiAgents(params?: {
     const agent = mapIaAgentDoc(d.id, raw, deptNameMap);
     const config =
       cfgMap.get(d.id) ||
-      mapAiConfigDoc(d.id, { agent_id: d.id, tenant_id: agent.tenant_id, created_at: agent.created_at, updated_at: agent.updated_at }, deptNameMap);
+      mapAiConfigDoc(
+        d.id,
+        { agent_id: d.id, tenant_id: agent.tenant_id, created_at: agent.created_at, updated_at: agent.updated_at },
+        deptNameMap,
+        secretsMap.get(d.id)
+      );
 
     if (params?.tenantId && params.tenantId !== 'todos') {
       if (agent.tenant_id !== params.tenantId && agent.tenant_id !== 'global') continue;
@@ -322,7 +474,7 @@ export async function listSupportAiAgents(params?: {
     }
     if (qNorm) {
       const hay = normalizeTextForSearch(
-        `${agent.nome} ${agent.email} ${agent.departamento_nome || ''} ${config.modelo} ${config.modo_execucao}`
+        `${agent.nome} ${agent.email} ${agent.departamento_nome || ''} ${config.modelo} ${config.provedor || ''} ${config.modo_execucao}`
       );
       if (!hay.includes(qNorm)) continue;
     }
@@ -339,10 +491,11 @@ export async function listSupportAiAgents(params?: {
 
 export async function getSupportAiAgentById(id: string): Promise<SupportAiAgentWithConfig | null> {
   const db = getFirestoreInstance();
-  const [agentSnap, cfgSnap, deptSnap] = await Promise.all([
+  const [agentSnap, cfgSnap, deptSnap, secretMeta] = await Promise.all([
     db.collection(AGENTS_COL).doc(id).get(),
     db.collection(AI_CONFIGS_COL).doc(id).get(),
     db.collection(DEPARTMENTS_COL).get(),
+    getAgentSecretMeta(id),
   ]);
 
   if (!agentSnap.exists) return null;
@@ -356,8 +509,8 @@ export async function getSupportAiAgentById(id: string): Promise<SupportAiAgentW
 
   const agent = mapIaAgentDoc(agentSnap.id, rawAgent, deptNameMap);
   const config = cfgSnap.exists
-    ? mapAiConfigDoc(cfgSnap.id, cfgSnap.data() || {}, deptNameMap)
-    : mapAiConfigDoc(agentSnap.id, { agent_id: agentSnap.id, tenant_id: agent.tenant_id }, deptNameMap);
+    ? mapAiConfigDoc(cfgSnap.id, cfgSnap.data() || {}, deptNameMap, secretMeta)
+    : mapAiConfigDoc(agentSnap.id, { agent_id: agentSnap.id, tenant_id: agent.tenant_id }, deptNameMap, secretMeta);
 
   return { agent, config };
 }
@@ -372,6 +525,7 @@ export async function createSupportAiAgent(
     estado: SupportAgentStatus;
     limite_simultaneo: number;
     modelo: SupportAiModel;
+    api_key?: string;
     modo_execucao: SupportAiExecutionMode;
     prompt_sistema: string;
     personalidade: string;
@@ -382,6 +536,7 @@ export async function createSupportAiAgent(
     auto_responder_tickets: boolean;
     palavras_chave_escalonamento: string[];
     n8n_webhook_url?: string;
+    n8n_workflow?: N8nWorkflowDefinition;
     fallback_departamento_id?: string;
     idempotencyKey?: string;
   },
@@ -409,14 +564,16 @@ export async function createSupportAiAgent(
     fallbackDeptNome = String(fbSnap.data()?.nome || '');
   }
 
+  // Webhook URL é opcional: o agente pode ser configurado no estúdio visual n8n em seguida.
   const safeWebhookUrl = assertSafeWebhookUrl(input.n8n_webhook_url);
-  if ((input.modo_execucao === 'n8n_webhook' || input.modo_execucao === 'hibrido') && !safeWebhookUrl) {
-    throw new SupportAiError(
-      'Indique um URL HTTPS válido do webhook n8n para o modo seleccionado.',
-      'webhook_url_required',
-      400
-    );
-  }
+  const initialWorkflow = input.n8n_workflow || null;
+  const n8nReady = isN8nAgentConfigured(safeWebhookUrl, initialWorkflow);
+
+  // Agente n8n criado sem URL nem fluxo visual configurado inicia inactivo até que "Configurar" seja concluído.
+  const initialEstado: SupportAgentStatus =
+    input.modo_execucao === 'n8n_webhook' && !n8nReady && input.estado === 'activo'
+      ? 'inactivo'
+      : input.estado || 'activo';
 
   const allDeptsSnap = await db.collection(DEPARTMENTS_COL).get();
   const validDeptIds = new Set<string>(allDeptsSnap.docs.map((d: any) => d.id));
@@ -429,8 +586,9 @@ export async function createSupportAiAgent(
 
   const id = `supia_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   const nowIso = new Date().toISOString();
-  const cleanEmail =
-    (input.email || '').trim().toLowerCase() || `ia-${id}@assistente.sge.local`;
+  const cleanEmail = (input.email || '').trim().toLowerCase() || `ia-${id}@assistente.sge.local`;
+  const chosenModel = (input.modelo || DEFAULT_AI_MODEL).trim() || DEFAULT_AI_MODEL;
+  const modelSpec = getAiModelSpec(chosenModel);
 
   const agentDoc: SupportAgent = {
     id,
@@ -442,8 +600,8 @@ export async function createSupportAiAgent(
     departamento_nome: deptNome,
     departamentos_autorizados: authDepts,
     funcao: 'assistente',
-    estado: input.estado || 'activo',
-    disponibilidade: input.estado === 'activo' ? 'online' : 'offline',
+    estado: initialEstado,
+    disponibilidade: initialEstado === 'activo' ? 'online' : 'offline',
     limite_simultaneo: Number(input.limite_simultaneo ?? 100),
     carga_actual: 0,
     horario_atendimento: { ativo: false, timezone: 'Africa/Maputo', dias: [] },
@@ -463,11 +621,17 @@ export async function createSupportAiAgent(
     new Set((input.palavras_chave_escalonamento || []).map((k) => k.trim().toLowerCase()).filter(Boolean))
   ).slice(0, 40);
 
-  const configDoc: SupportAiAgentConfig = {
+  let secretMeta: SecretMetaInfo = { api_key_configurada: false, api_key_hint: null };
+  if (input.api_key && input.api_key.trim()) {
+    secretMeta = await saveAgentApiKey(id, modelSpec.provider, input.api_key.trim());
+  }
+
+  const persistedConfig: Record<string, any> = {
     id,
     agent_id: id,
     tenant_id: agentDoc.tenant_id,
-    modelo: input.modelo || DEFAULT_AI_MODEL,
+    modelo: chosenModel,
+    provedor: modelSpec.provider,
     modo_execucao: input.modo_execucao || 'gemini_direct',
     prompt_sistema: input.prompt_sistema.trim(),
     personalidade: (input.personalidade || 'Profissional, objectivo e claro').trim(),
@@ -478,6 +642,7 @@ export async function createSupportAiAgent(
     auto_responder_tickets: Boolean(input.auto_responder_tickets),
     palavras_chave_escalonamento: keywords,
     n8n_webhook_url: safeWebhookUrl,
+    ...(initialWorkflow ? { n8n_workflow: initialWorkflow } : {}),
     fallback_departamento_id: input.fallback_departamento_id || input.departamento_id,
     fallback_departamento_nome: fallbackDeptNome || deptNome,
     total_interacoes: 0,
@@ -490,10 +655,11 @@ export async function createSupportAiAgent(
 
   const batch = db.batch();
   batch.set(db.collection(AGENTS_COL).doc(id), agentDoc);
-  batch.set(db.collection(AI_CONFIGS_COL).doc(id), configDoc);
+  batch.set(db.collection(AI_CONFIGS_COL).doc(id), persistedConfig);
   await batch.commit();
 
-  const item: SupportAiAgentWithConfig = { agent: agentDoc, config: configDoc };
+  const publicConfig = mapAiConfigDoc(id, persistedConfig, new Map([[input.departamento_id, deptNome]]), secretMeta);
+  const item: SupportAiAgentWithConfig = { agent: agentDoc, config: publicConfig };
   await saveIdempotentResult('sup_ai_create', input.idempotencyKey, item);
 
   await recordAuditLog({
@@ -507,10 +673,14 @@ export async function createSupportAiAgent(
     after_state: {
       id,
       nome: agentDoc.nome,
-      modelo: configDoc.modelo,
-      modo_execucao: configDoc.modo_execucao,
-      limiar_confianca: configDoc.limiar_confianca,
-      usar_apenas_faq_autorizada: configDoc.usar_apenas_faq_autorizada,
+      estado: agentDoc.estado,
+      modelo: publicConfig.modelo,
+      provedor: modelSpec.provider,
+      modo_execucao: publicConfig.modo_execucao,
+      api_key_configurada: secretMeta.api_key_configurada,
+      n8n_workflow_configurado: isN8nWorkflowConfigured(initialWorkflow),
+      limiar_confianca: publicConfig.limiar_confianca,
+      usar_apenas_faq_autorizada: publicConfig.usar_apenas_faq_autorizada,
       departamento_id: agentDoc.departamento_id,
     },
     ip: meta?.ip,
@@ -530,6 +700,8 @@ export async function updateSupportAiAgent(
     estado: SupportAgentStatus;
     limite_simultaneo: number;
     modelo: SupportAiModel;
+    api_key: string;
+    clear_api_key: boolean;
     modo_execucao: SupportAiExecutionMode;
     prompt_sistema: string;
     personalidade: string;
@@ -540,6 +712,7 @@ export async function updateSupportAiAgent(
     auto_responder_tickets: boolean;
     palavras_chave_escalonamento: string[];
     n8n_webhook_url: string;
+    n8n_workflow: N8nWorkflowDefinition;
     fallback_departamento_id: string;
   }>,
   actor: AuthenticatedUser,
@@ -583,21 +756,42 @@ export async function updateSupportAiAgent(
     input.n8n_webhook_url !== undefined
       ? assertSafeWebhookUrl(input.n8n_webhook_url)
       : beforeConfig.n8n_webhook_url || '';
+  const nextWorkflow =
+    input.n8n_workflow !== undefined ? input.n8n_workflow : beforeConfig.n8n_workflow || null;
 
-  if ((nextModo === 'n8n_webhook' || nextModo === 'hibrido') && !nextWebhookUrl) {
+  const requestedEstado = input.estado || beforeAgent.estado;
+  // Verificação obrigatória antes de activar um agente em modo n8n:
+  // exige URL HTTPS externa OU fluxo visual n8n configurado no estúdio.
+  if (nextModo === 'n8n_webhook' && requestedEstado === 'activo' && !isN8nAgentConfigured(nextWebhookUrl, nextWorkflow)) {
     throw new SupportAiError(
-      'Indique um URL HTTPS válido do webhook n8n para o modo seleccionado.',
-      'webhook_url_required',
+      'Antes de activar este agente n8n, abra o botão "Configurar" para montar e guardar o fluxo de automação ou defina um URL HTTPS do webhook.',
+      'n8n_configuration_required',
       400
     );
   }
+
+  const nextEstado =
+    nextModo === 'n8n_webhook' &&
+    !isN8nAgentConfigured(nextWebhookUrl, nextWorkflow) &&
+    input.estado === undefined &&
+    input.modo_execucao === 'n8n_webhook'
+      ? 'inactivo'
+      : requestedEstado;
 
   const authDepts =
     input.departamentos_autorizados !== undefined || input.departamento_id !== undefined
       ? Array.from(new Set([nextDeptId, ...(input.departamentos_autorizados || beforeAgent.departamentos_autorizados)].filter(Boolean)))
       : beforeAgent.departamentos_autorizados;
 
-  const nextEstado = input.estado || beforeAgent.estado;
+  const nextModelo = (input.modelo || beforeConfig.modelo || DEFAULT_AI_MODEL).trim();
+  const nextSpec = getAiModelSpec(nextModelo);
+
+  if (input.clear_api_key) {
+    await clearAgentApiKey(id);
+  } else if (input.api_key && input.api_key.trim()) {
+    await saveAgentApiKey(id, nextSpec.provider, input.api_key.trim());
+  }
+
   const nowIso = new Date().toISOString();
 
   const updatedAgent: SupportAgent = {
@@ -616,11 +810,12 @@ export async function updateSupportAiAgent(
     updated_by: actor.email || actor.uid,
   };
 
-  const updatedConfig: SupportAiAgentConfig = {
-    ...beforeConfig,
+  const persistedConfig: Record<string, any> = {
     id,
     agent_id: id,
-    modelo: input.modelo || beforeConfig.modelo,
+    tenant_id: updatedAgent.tenant_id,
+    modelo: nextModelo,
+    provedor: nextSpec.provider,
     modo_execucao: nextModo,
     prompt_sistema: input.prompt_sistema !== undefined ? input.prompt_sistema.trim() : beforeConfig.prompt_sistema,
     personalidade: input.personalidade !== undefined ? input.personalidade.trim() : beforeConfig.personalidade,
@@ -641,16 +836,32 @@ export async function updateSupportAiAgent(
         ? Array.from(new Set(input.palavras_chave_escalonamento.map((k) => k.trim().toLowerCase()).filter(Boolean))).slice(0, 40)
         : beforeConfig.palavras_chave_escalonamento,
     n8n_webhook_url: nextWebhookUrl,
+    ...(nextWorkflow ? { n8n_workflow: nextWorkflow } : {}),
     fallback_departamento_id: nextFallbackId,
     fallback_departamento_nome: nextFallbackNome,
+    total_interacoes: beforeConfig.total_interacoes,
+    total_escalonamentos: beforeConfig.total_escalonamentos,
+    ultima_execucao_em: beforeConfig.ultima_execucao_em || null,
+    created_at: beforeConfig.created_at || nowIso,
     updated_at: nowIso,
     updated_by: actor.email || actor.uid,
   };
 
   const batch = db.batch();
   batch.set(db.collection(AGENTS_COL).doc(id), updatedAgent, { merge: true });
-  batch.set(db.collection(AI_CONFIGS_COL).doc(id), updatedConfig, { merge: true });
+  batch.set(db.collection(AI_CONFIGS_COL).doc(id), persistedConfig, { merge: true });
   await batch.commit();
+
+  const secretMeta = await getAgentSecretMeta(id);
+  const publicConfig = mapAiConfigDoc(
+    id,
+    persistedConfig,
+    new Map([
+      [nextDeptId, nextDeptNome],
+      [nextFallbackId, nextFallbackNome],
+    ]),
+    secretMeta
+  );
 
   await recordAuditLog({
     actor_id: actor.uid,
@@ -671,16 +882,19 @@ export async function updateSupportAiAgent(
     after_state: {
       nome: updatedAgent.nome,
       estado: updatedAgent.estado,
-      modelo: updatedConfig.modelo,
-      modo_execucao: updatedConfig.modo_execucao,
-      limiar_confianca: updatedConfig.limiar_confianca,
-      usar_apenas_faq_autorizada: updatedConfig.usar_apenas_faq_autorizada,
+      modelo: publicConfig.modelo,
+      provedor: nextSpec.provider,
+      modo_execucao: publicConfig.modo_execucao,
+      api_key_configurada: publicConfig.api_key_configurada,
+      n8n_workflow_configurado: publicConfig.n8n_workflow_configurado,
+      limiar_confianca: publicConfig.limiar_confianca,
+      usar_apenas_faq_autorizada: publicConfig.usar_apenas_faq_autorizada,
     },
     ip: meta?.ip,
     user_agent: meta?.userAgent,
   });
 
-  return { agent: updatedAgent, config: updatedConfig };
+  return { agent: updatedAgent, config: publicConfig };
 }
 
 export async function deleteSupportAiAgent(
@@ -706,6 +920,7 @@ export async function deleteSupportAiAgent(
   const batch = db.batch();
   batch.delete(db.collection(AGENTS_COL).doc(id));
   batch.delete(db.collection(AI_CONFIGS_COL).doc(id));
+  batch.delete(db.collection(AI_SECRETS_COL).doc(id));
   await batch.commit();
 
   await recordAuditLog({
@@ -857,7 +1072,7 @@ export async function retrieveRelevantFaqForAi(params: {
 }
 
 // ============================================================================
-// MOTOR DE RESPOSTA IA (GEMINI STRUCTURED OUTPUT + N8N OUTBOUND)
+// MOTOR DE RESPOSTA IA MULTI-FORNECEDOR + WORKFLOW N8N INTERNO / WEBHOOK
 // ============================================================================
 
 interface StructuredAiModelReply {
@@ -866,17 +1081,60 @@ interface StructuredAiModelReply {
   escalonar_humano: boolean;
   motivo_escalonamento?: string;
   artigos_referenciados?: string[];
+  departamento_sugerido?: string;
 }
 
-async function invokeGeminiStructured(params: {
+function parseStructuredReplyJson(rawText: string, providerLabel: string): StructuredAiModelReply {
+  let clean = rawText.trim();
+  const fenceMatch = clean.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    clean = fenceMatch[1].trim();
+  }
+  const firstBrace = clean.indexOf('{');
+  const lastBrace = clean.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    clean = clean.slice(firstBrace, lastBrace + 1);
+  }
+
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(clean);
+  } catch {
+    // Caso um modelo devolva texto directo limpo fora de JSON, converte de forma segura sem falhar
+    if (rawText.trim().length >= 2) {
+      return {
+        resposta: rawText.trim(),
+        confianca: 0.78,
+        escalonar_humano: false,
+        motivo_escalonamento: '',
+        artigos_referenciados: [],
+        departamento_sugerido: '',
+      };
+    }
+    throw new SupportAiError(`Resposta estruturada inválida de ${providerLabel}.`, 'ai_invalid_json', 502);
+  }
+
+  return {
+    resposta: String(parsed?.resposta || parsed?.reply || parsed?.answer || '').trim(),
+    confianca: Math.max(0, Math.min(1, Number(parsed?.confianca ?? parsed?.confidence ?? 0.75))),
+    escalonar_humano: Boolean(parsed?.escalonar_humano ?? parsed?.escalate ?? false),
+    motivo_escalonamento: parsed?.motivo_escalonamento ? String(parsed.motivo_escalonamento).trim() : '',
+    artigos_referenciados: Array.isArray(parsed?.artigos_referenciados)
+      ? parsed.artigos_referenciados.map(String)
+      : [],
+    departamento_sugerido: parsed?.departamento_sugerido ? String(parsed.departamento_sugerido).trim() : '',
+  };
+}
+
+function buildAiPrompts(params: {
   config: SupportAiAgentConfig;
   agent: SupportAgent;
   subject: string;
   conversationText: string;
   faqSnippets: Array<{ id: string; titulo: string; categoria: string; texto: string }>;
-}): Promise<StructuredAiModelReply> {
-  const ai = getGeminiClient();
-
+  systemPromptOverride?: string;
+  availableAreas?: string[];
+}) {
   const kbBlock =
     params.faqSnippets.length > 0
       ? params.faqSnippets
@@ -891,15 +1149,23 @@ async function invokeGeminiStructured(params: {
     ? 'REGRA CRÍTICA: Responda APENAS com factos presentes nos ARTIGOS FAQ fornecidos abaixo. Se a base de conhecimento não contiver informação suficiente para responder com segurança, defina "confianca" abaixo de 0.45 e "escalonar_humano": true.'
     : 'Utilize os ARTIGOS FAQ como fonte prioritária. Se houver dúvida operacional, fiscal, de alteração de dados críticos ou falta de contexto, defina "escalonar_humano": true.';
 
+  const areasHint =
+    params.availableAreas && params.availableAreas.length > 0
+      ? `Áreas disponíveis para encaminhamento caso necessite escalonar: ${params.availableAreas.join(', ')}.`
+      : '';
+
   const systemInstruction = [
     `És "${params.agent.nome}", agente virtual de atendimento do Sistema de Gestão Escolar (SGE).`,
     `Personalidade: ${params.config.personalidade}.`,
     `Idioma obrigatório de resposta: ${params.config.idioma_padrao || 'pt'} (Português claro e profissional, sem emojis).`,
-    params.config.prompt_sistema,
+    params.systemPromptOverride || params.config.prompt_sistema,
     strictKbRule,
+    areasHint,
     'Nunca invente credenciais, notas académicas, pagamentos ou alterações em base de dados.',
-    'Devolva exclusivamente JSON válido conforme o esquema definido.',
-  ].join('\n\n');
+    'Devolva exclusivamente JSON válido com os campos: {"resposta": string, "confianca": number (0..1), "escalonar_humano": boolean, "motivo_escalonamento": string, "departamento_sugerido": string, "artigos_referenciados": string[]}.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   const userPrompt = [
     `ASSUNTO DO PEDIDO: ${params.subject}`,
@@ -907,53 +1173,251 @@ async function invokeGeminiStructured(params: {
     `BASE DE CONHECIMENTO AUTORIZADA (FAQ PUBLICADA PARA IA):\n${kbBlock}`,
   ].join('\n\n---\n\n');
 
-  const modelName = params.config.modelo || DEFAULT_AI_MODEL;
+  return { systemInstruction, userPrompt };
+}
+
+function mapHttpProviderError(status: number, errBody: string, modelSpec: AiModelSpec): SupportAiError {
+  if (status === 401 || status === 403 || /invalid.*key|authentication|unauthorized|permission/i.test(errBody)) {
+    return new SupportAiError(
+      `Chave de API inválida ou sem permissão em ${modelSpec.providerLabel}. Verifique a chave configurada no agente.`,
+      'ai_permission_denied',
+      403
+    );
+  }
+  if (status === 404 || /model.*not.*found/i.test(errBody)) {
+    return new SupportAiError(
+      `Modelo "${modelSpec.id}" indisponível em ${modelSpec.providerLabel}.`,
+      'ai_model_not_found',
+      400
+    );
+  }
+  if (status === 429 || /rate.*limit|quota|insufficient_quota/i.test(errBody)) {
+    return new SupportAiError(
+      `Limite de pedidos ou quota atingido em ${modelSpec.providerLabel}. Tente novamente em instantes.`,
+      'ai_quota_exceeded',
+      429
+    );
+  }
+  if (status === 400) {
+    return new SupportAiError(
+      `Parâmetro inválido ao contactar ${modelSpec.providerLabel}${errBody ? `: ${errBody.slice(0, 140)}` : ''}.`,
+      'ai_invalid_request',
+      400
+    );
+  }
+  return new SupportAiError(
+    `Erro HTTP ${status} ao contactar ${modelSpec.providerLabel}.`,
+    'ai_upstream_error',
+    502
+  );
+}
+
+async function invokeOpenAiCompatibleModel(params: {
+  apiKey: string;
+  modelSpec: AiModelSpec;
+  systemInstruction: string;
+  userPrompt: string;
+}): Promise<StructuredAiModelReply> {
+  const endpoint = `${params.modelSpec.baseUrl}/chat/completions`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${params.apiKey}`,
+  };
+
+  const makePayload = (useJsonFormat: boolean) => {
+    const body: Record<string, any> = {
+      model: params.modelSpec.id,
+      messages: [
+        { role: 'system', content: params.systemInstruction },
+        { role: 'user', content: params.userPrompt },
+      ],
+      temperature: 0.3,
+    };
+    if (useJsonFormat) {
+      body.response_format = { type: 'json_object' };
+    }
+    return body;
+  };
+
+  const maxAttempts = 2;
+  let lastRespText = '';
+  let lastStatus = 502;
+  let useJsonMode = true;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let res: globalThis.Response;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makePayload(useJsonMode)),
+        signal: AbortSignal.timeout(25_000),
+      });
+    } catch (err: any) {
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      throw new SupportAiError(
+        `Falha de rede ao contactar ${params.modelSpec.providerLabel}: ${err?.message || 'timeout'}`,
+        'ai_upstream_error',
+        502
+      );
+    }
+
+    lastStatus = res.status;
+    lastRespText = await res.text().catch(() => '');
+
+    if (res.ok) {
+      let json: any = null;
+      try {
+        json = JSON.parse(lastRespText);
+      } catch {
+        throw new SupportAiError(`Resposta inválida de ${params.modelSpec.providerLabel}.`, 'ai_invalid_json', 502);
+      }
+      const rawContent = String(json?.choices?.[0]?.message?.content || '').trim();
+      if (!rawContent) {
+        throw new SupportAiError(`O modelo ${params.modelSpec.id} devolveu uma resposta vazia.`, 'ai_empty_response', 502);
+      }
+      return parseStructuredReplyJson(rawContent, params.modelSpec.providerLabel);
+    }
+
+    // Some reasoning/preview models reject response_format=json_object -> retry once without it
+    if (res.status === 400 && useJsonMode && /response_format/i.test(lastRespText)) {
+      useJsonMode = false;
+      continue;
+    }
+
+    if ((res.status === 429 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, 300));
+      continue;
+    }
+
+    throw mapHttpProviderError(lastStatus, lastRespText, params.modelSpec);
+  }
+
+  throw mapHttpProviderError(lastStatus, lastRespText, params.modelSpec);
+}
+
+async function invokeAnthropicModel(params: {
+  apiKey: string;
+  modelSpec: AiModelSpec;
+  systemInstruction: string;
+  userPrompt: string;
+}): Promise<StructuredAiModelReply> {
+  const endpoint = `${params.modelSpec.baseUrl || 'https://api.anthropic.com/v1'}/messages`;
+  let res: globalThis.Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': params.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: params.modelSpec.id,
+        max_tokens: 1024,
+        system: params.systemInstruction,
+        messages: [{ role: 'user', content: params.userPrompt }],
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+  } catch (err: any) {
+    throw new SupportAiError(
+      `Falha de rede ao contactar ${params.modelSpec.providerLabel}: ${err?.message || 'timeout'}`,
+      'ai_upstream_error',
+      502
+    );
+  }
+
+  const rawBody = await res.text().catch(() => '');
+  if (!res.ok) {
+    throw mapHttpProviderError(res.status, rawBody, params.modelSpec);
+  }
+
+  let data: any = null;
+  try {
+    data = JSON.parse(rawBody);
+  } catch {
+    throw new SupportAiError(`Resposta inválida de ${params.modelSpec.providerLabel}.`, 'ai_invalid_json', 502);
+  }
+
+  const textContent = Array.isArray(data?.content)
+    ? data.content.map((b: any) => (b?.type === 'text' ? b.text : '')).join('\n').trim()
+    : '';
+  if (!textContent) {
+    throw new SupportAiError(`O modelo ${params.modelSpec.id} devolveu uma resposta vazia.`, 'ai_empty_response', 502);
+  }
+  return parseStructuredReplyJson(textContent, params.modelSpec.providerLabel);
+}
+
+async function invokeGeminiModel(params: {
+  apiKey: string;
+  modelSpec: AiModelSpec;
+  systemInstruction: string;
+  userPrompt: string;
+}): Promise<StructuredAiModelReply> {
+  const ai = getGeminiClient(params.apiKey, params.modelSpec);
+  const modelName = params.modelSpec.id || DEFAULT_AI_MODEL;
 
   const generateWithRetry = async () => {
     const maxAttempts = 3;
     let lastError: any;
+    let includeThinking = modelName.includes('gemini-3') || modelName.includes('gemini-4');
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
+        const cfg: Record<string, any> = {
+          systemInstruction: params.systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              resposta: {
+                type: Type.STRING,
+                description: 'Resposta factual e educada para o utilizador final, sem emojis.',
+              },
+              confianca: {
+                type: Type.NUMBER,
+                description: 'Pontuação de confiança entre 0.0 e 1.0.',
+              },
+              escalonar_humano: {
+                type: Type.BOOLEAN,
+                description: 'Verdadeiro se exigir intervenção humana.',
+              },
+              motivo_escalonamento: {
+                type: Type.STRING,
+                description: 'Motivo sucinto quando escalonar_humano é verdadeiro.',
+              },
+              departamento_sugerido: {
+                type: Type.STRING,
+                description: 'Nome da área ou departamento responsável caso escalonar_humano seja verdadeiro.',
+              },
+              artigos_referenciados: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Títulos dos artigos FAQ utilizados.',
+              },
+            },
+            required: ['resposta', 'confianca', 'escalonar_humano'],
+          },
+        };
+        if (includeThinking) {
+          cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        }
         return await ai.models.generateContent({
           model: modelName,
-          contents: userPrompt,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                resposta: {
-                  type: Type.STRING,
-                  description: 'Resposta factual e educada para o utilizador final, sem emojis.',
-                },
-                confianca: {
-                  type: Type.NUMBER,
-                  description: 'Pontuação de confiança entre 0.0 e 1.0.',
-                },
-                escalonar_humano: {
-                  type: Type.BOOLEAN,
-                  description: 'Verdadeiro se exigir intervenção humana.',
-                },
-                motivo_escalonamento: {
-                  type: Type.STRING,
-                  description: 'Motivo sucinto quando escalonar_humano é verdadeiro.',
-                },
-                artigos_referenciados: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: 'Títulos dos artigos FAQ utilizados.',
-                },
-              },
-              required: ['resposta', 'confianca', 'escalonar_humano'],
-            },
-          },
+          contents: params.userPrompt,
+          config: cfg,
         });
       } catch (err: any) {
         lastError = err;
         const status = Number(err?.status || err?.statusCode || 0);
         const rawMsg = String(err?.message || '');
+        if (status === 400 && includeThinking && /thinking/i.test(rawMsg)) {
+          includeThinking = false;
+          continue;
+        }
         const isTransient =
           status === 429 ||
           status === 503 ||
@@ -1014,23 +1478,51 @@ async function invokeGeminiStructured(params: {
   if (!rawText) {
     throw new SupportAiError('O modelo Gemini devolveu uma resposta vazia.', 'ai_empty_response', 502);
   }
+  return parseStructuredReplyJson(rawText, 'Google Gemini');
+}
 
-  let parsed: any;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    throw new SupportAiError('Resposta estruturada inválida do modelo Gemini.', 'ai_invalid_json', 502);
+async function invokeAiModelStructured(params: {
+  config: SupportAiAgentConfig;
+  agent: SupportAgent;
+  subject: string;
+  conversationText: string;
+  faqSnippets: Array<{ id: string; titulo: string; categoria: string; texto: string }>;
+  modelOverride?: string;
+  systemPromptOverride?: string;
+}): Promise<StructuredAiModelReply> {
+  const chosenModel = (params.modelOverride || params.config.modelo || DEFAULT_AI_MODEL).trim();
+  const modelSpec = getAiModelSpec(chosenModel);
+  const apiKey = await resolveEffectiveApiKey(params.agent.id, modelSpec);
+
+  if (!apiKey) {
+    throw new SupportAiError(
+      `Serviço ${modelSpec.providerLabel} indisponível: configure a chave de API do modelo nas definições do agente ou a variável ${modelSpec.apiKeyEnvVar} no servidor.`,
+      'ai_provider_unconfigured',
+      422
+    );
   }
 
-  return {
-    resposta: String(parsed.resposta || '').trim(),
-    confianca: Math.max(0, Math.min(1, Number(parsed.confianca ?? 0.5))),
-    escalonar_humano: Boolean(parsed.escalonar_humano),
-    motivo_escalonamento: parsed.motivo_escalonamento ? String(parsed.motivo_escalonamento).trim() : '',
-    artigos_referenciados: Array.isArray(parsed.artigos_referenciados)
-      ? parsed.artigos_referenciados.map(String)
-      : [],
-  };
+  const depts = await listSupportDepartments({ tenantId: params.agent.tenant_id, includeInactive: false }).catch(
+    () => []
+  );
+
+  const { systemInstruction, userPrompt } = buildAiPrompts({
+    config: params.config,
+    agent: params.agent,
+    subject: params.subject,
+    conversationText: params.conversationText,
+    faqSnippets: params.faqSnippets,
+    systemPromptOverride: params.systemPromptOverride,
+    availableAreas: depts.map((d) => d.nome),
+  });
+
+  if (modelSpec.apiStyle === 'gemini') {
+    return invokeGeminiModel({ apiKey, modelSpec, systemInstruction, userPrompt });
+  }
+  if (modelSpec.apiStyle === 'anthropic') {
+    return invokeAnthropicModel({ apiKey, modelSpec, systemInstruction, userPrompt });
+  }
+  return invokeOpenAiCompatibleModel({ apiKey, modelSpec, systemInstruction, userPrompt });
 }
 
 async function invokeN8nWebhook(params: {
@@ -1111,6 +1603,227 @@ async function invokeN8nWebhook(params: {
 }
 
 // ============================================================================
+// ESTÚDIO DE AUTOMAÇÕES VISUAIS N8N (GUARDAR & EXECUTAR FLUXOS)
+// ============================================================================
+
+export async function saveSupportAiWorkflow(
+  agentId: string,
+  input: {
+    n8n_workflow: N8nWorkflowDefinition;
+    n8n_webhook_url?: string;
+    activate?: boolean;
+    versionLabel?: string;
+  },
+  actor: AuthenticatedUser,
+  meta?: { ip?: string; userAgent?: string }
+): Promise<SupportAiAgentWithConfig | null> {
+  const existing = await getSupportAiAgentById(agentId);
+  if (!existing) return null;
+
+  const nowIso = new Date().toISOString();
+  const safeWebhookUrl =
+    input.n8n_webhook_url !== undefined
+      ? assertSafeWebhookUrl(input.n8n_webhook_url)
+      : existing.config.n8n_webhook_url || '';
+
+  const workflowReady = isN8nWorkflowConfigured(input.n8n_workflow);
+  const graphValidation = validateWorkflowGraph(input.n8n_workflow);
+
+  if (input.activate && !safeWebhookUrl) {
+    if (!workflowReady) {
+      throw new SupportAiError(
+        'Para activar o agente, o fluxo deve conter pelo menos 1 nó Trigger e 1 nó de Acção/IA activo (ou um URL HTTPS de webhook).',
+        'n8n_configuration_required',
+        400
+      );
+    }
+    if (!graphValidation.valid) {
+      const firstErr = graphValidation.issues.find((i) => i.severity === 'error');
+      throw new SupportAiError(
+        firstErr?.message || 'O fluxo n8n contém erros estruturais que impedem a activação.',
+        'workflow_validation_failed',
+        400
+      );
+    }
+  }
+
+  const nextActive = input.activate !== undefined ? Boolean(input.activate) : existing.agent.estado === 'activo';
+  const nextEstado: SupportAgentStatus = nextActive ? 'activo' : existing.agent.estado;
+
+  const cleanWorkflow: N8nWorkflowDefinition = {
+    ...input.n8n_workflow,
+    active: nextActive,
+    updated_at: nowIso,
+    updated_by: actor.email || actor.uid,
+  };
+
+  const db = getFirestoreInstance();
+  const batch = db.batch();
+  batch.set(
+    db.collection(AI_CONFIGS_COL).doc(agentId),
+    {
+      n8n_workflow: cleanWorkflow,
+      n8n_webhook_url: safeWebhookUrl,
+      updated_at: nowIso,
+      updated_by: actor.email || actor.uid,
+    },
+    { merge: true }
+  );
+  batch.set(
+    db.collection(AGENTS_COL).doc(agentId),
+    {
+      estado: nextEstado,
+      disponibilidade: nextEstado === 'activo' ? 'online' : 'offline',
+      updated_at: nowIso,
+      updated_by: actor.email || actor.uid,
+    },
+    { merge: true }
+  );
+  await batch.commit();
+
+  try {
+    await createWorkflowVersionSnapshot({
+      agentId,
+      tenantId: existing.agent.tenant_id,
+      workflow: cleanWorkflow,
+      n8nWebhookUrl: safeWebhookUrl,
+      label: input.versionLabel,
+      isDraft: !nextActive,
+      actor,
+    });
+  } catch {}
+
+  await recordAuditLog({
+    actor_id: actor.uid,
+    actor_email: actor.email,
+    actor_role: actor.role,
+    action: 'update',
+    entity: 'ai_agent_workflow',
+    entity_id: agentId,
+    tenant_id: existing.agent.tenant_id,
+    after_state: {
+      workflow_name: cleanWorkflow.name,
+      nodes_count: cleanWorkflow.nodes.length,
+      connections_count: cleanWorkflow.connections.length,
+      workflow_ready: workflowReady,
+      graph_valid: graphValidation.valid,
+      estado: nextEstado,
+    },
+    ip: meta?.ip,
+    user_agent: meta?.userAgent,
+  });
+
+  return getSupportAiAgentById(agentId);
+}
+
+export async function executeSupportAiWorkflowSandbox(
+  agentId: string,
+  input: {
+    n8n_workflow?: N8nWorkflowDefinition;
+    assunto?: string;
+    mensagem: string;
+    tenant_id?: string;
+    role?: string;
+  }
+): Promise<N8nWorkflowExecutionResult | null> {
+  const found = await getSupportAiAgentById(agentId);
+  if (!found) return null;
+
+  const { agent, config } = found;
+  const workflow = input.n8n_workflow || config.n8n_workflow;
+  if (!workflow || !Array.isArray(workflow.nodes) || workflow.nodes.length === 0) {
+    throw new SupportAiError(
+      'Este agente ainda não possui nenhum fluxo visual n8n definido.',
+      'n8n_workflow_empty',
+      400
+    );
+  }
+
+  return executeN8nWorkflowGraph({
+    workflow,
+    agent,
+    config,
+    triggerInput: {
+      sandbox: true,
+      assunto: input.assunto || 'Execução de teste n8n',
+      mensagem: input.mensagem,
+      tenant_id: input.tenant_id || agent.tenant_id || 'global',
+      role: input.role || 'tenant_admin',
+    },
+    callbacks: {
+      retrieveFaq: (q) =>
+        retrieveRelevantFaqForAi({
+          queryText: q,
+          tenantId: input.tenant_id || agent.tenant_id || 'global',
+          requesterRole: input.role || 'tenant_admin',
+          limit: 5,
+        }),
+      invokeAi: (opts) =>
+        invokeAiModelStructured({
+          config,
+          agent,
+          subject: opts.subject,
+          conversationText: opts.conversationText,
+          faqSnippets: opts.faqSnippets,
+          modelOverride: opts.modelOverride,
+          systemPromptOverride: opts.systemPromptOverride,
+        }),
+      assertSafeUrl: assertSafeWebhookUrl,
+    },
+  });
+}
+
+export async function executeSupportAiSingleWorkflowNode(
+  agentId: string,
+  input: {
+    node: any;
+    inputData?: Record<string, any>;
+    assunto?: string;
+    mensagem?: string;
+    tenant_id?: string;
+    role?: string;
+  }
+): Promise<{ trace: N8nNodeExecutionTrace; execution: N8nWorkflowExecutionResult } | null> {
+  const found = await getSupportAiAgentById(agentId);
+  if (!found) return null;
+
+  const { agent, config } = found;
+  const tenantId = input.tenant_id || agent.tenant_id || 'global';
+  const role = input.role || 'tenant_admin';
+
+  return executeSingleWorkflowNode({
+    node: input.node,
+    agent,
+    config,
+    inputData: input.inputData,
+    assunto: input.assunto,
+    mensagem: input.mensagem,
+    tenant_id: tenantId,
+    role,
+    callbacks: {
+      retrieveFaq: (q) =>
+        retrieveRelevantFaqForAi({
+          queryText: q,
+          tenantId,
+          requesterRole: role,
+          limit: 5,
+        }),
+      invokeAi: (opts) =>
+        invokeAiModelStructured({
+          config,
+          agent,
+          subject: opts.subject,
+          conversationText: opts.conversationText,
+          faqSnippets: opts.faqSnippets,
+          modelOverride: opts.modelOverride,
+          systemPromptOverride: opts.systemPromptOverride,
+        }),
+      assertSafeUrl: assertSafeWebhookUrl,
+    },
+  });
+}
+
+// ============================================================================
 // SANDBOX DE TESTE DO AGENTE IA
 // ============================================================================
 
@@ -1159,22 +1872,53 @@ export async function testSupportAiSandbox(
 
   let modeUsed: SupportAiExecutionMode = config.modo_execucao;
   let aiReply: StructuredAiModelReply;
+  let workflowTraces: N8nNodeExecutionTrace[] | undefined;
 
-  if (config.modo_execucao === 'n8n_webhook') {
-    aiReply = await invokeN8nWebhook({
-      webhookUrl: config.n8n_webhook_url || '',
-      payload: {
+  const runBuiltInWorkflow = async (): Promise<StructuredAiModelReply> => {
+    const execResult = await executeN8nWorkflowGraph({
+      workflow: config.n8n_workflow!,
+      agent,
+      config,
+      triggerInput: {
         sandbox: true,
-        agent_id: agent.id,
-        agent_nome: agent.nome,
-        tenant_id: input.tenant_id || 'global',
         assunto: input.assunto || 'Consulta de teste',
         mensagem: input.mensagem,
+        tenant_id: input.tenant_id || agent.tenant_id || 'global',
+        role: input.role || 'tenant_admin',
         artigos_faq: kb.snippets,
       },
+      callbacks: {
+        retrieveFaq: (q) =>
+          retrieveRelevantFaqForAi({
+            queryText: q,
+            tenantId: input.tenant_id || agent.tenant_id || 'global',
+            requesterRole: input.role || 'tenant_admin',
+            limit: 5,
+          }),
+        invokeAi: (opts) =>
+          invokeAiModelStructured({
+            config,
+            agent,
+            subject: opts.subject,
+            conversationText: opts.conversationText,
+            faqSnippets: opts.faqSnippets,
+            modelOverride: opts.modelOverride,
+            systemPromptOverride: opts.systemPromptOverride,
+          }),
+        assertSafeUrl: assertSafeWebhookUrl,
+      },
     });
-  } else if (config.modo_execucao === 'hibrido' && config.n8n_webhook_url) {
-    try {
+    workflowTraces = execResult.traces;
+    if (execResult.status === 'error' || !execResult.finalReply) {
+      throw new SupportAiError(execResult.error || 'Erro ao executar fluxo n8n.', 'n8n_workflow_error', 502);
+    }
+    return execResult.finalReply;
+  };
+
+  if (config.modo_execucao === 'n8n_webhook') {
+    if (isN8nWorkflowConfigured(config.n8n_workflow)) {
+      aiReply = await runBuiltInWorkflow();
+    } else if (config.n8n_webhook_url) {
       aiReply = await invokeN8nWebhook({
         webhookUrl: config.n8n_webhook_url,
         payload: {
@@ -1187,9 +1931,34 @@ export async function testSupportAiSandbox(
           artigos_faq: kb.snippets,
         },
       });
+    } else {
+      throw new SupportAiError(
+        'Agente n8n sem fluxo visual nem webhook HTTPS configurado. Clique em "Configurar" para montar a automação.',
+        'n8n_configuration_required',
+        422
+      );
+    }
+  } else if (config.modo_execucao === 'hibrido' && isN8nAgentConfigured(config.n8n_webhook_url, config.n8n_workflow)) {
+    try {
+      if (isN8nWorkflowConfigured(config.n8n_workflow)) {
+        aiReply = await runBuiltInWorkflow();
+      } else {
+        aiReply = await invokeN8nWebhook({
+          webhookUrl: config.n8n_webhook_url || '',
+          payload: {
+            sandbox: true,
+            agent_id: agent.id,
+            agent_nome: agent.nome,
+            tenant_id: input.tenant_id || 'global',
+            assunto: input.assunto || 'Consulta de teste',
+            mensagem: input.mensagem,
+            artigos_faq: kb.snippets,
+          },
+        });
+      }
       modeUsed = 'n8n_webhook';
     } catch {
-      aiReply = await invokeGeminiStructured({
+      aiReply = await invokeAiModelStructured({
         config,
         agent,
         subject: input.assunto || 'Consulta de teste',
@@ -1199,7 +1968,7 @@ export async function testSupportAiSandbox(
       modeUsed = 'gemini_direct';
     }
   } else {
-    aiReply = await invokeGeminiStructured({
+    aiReply = await invokeAiModelStructured({
       config,
       agent,
       subject: input.assunto || 'Consulta de teste',
@@ -1231,6 +2000,7 @@ export async function testSupportAiSandbox(
     motivo_escalonamento: shouldEscalate ? motivo : undefined,
     artigos_faq_usados: kb.references,
     latencia_ms: Date.now() - startedAt,
+    ...(workflowTraces ? { workflow_traces: workflowTraces } : {}),
   };
 }
 
@@ -1238,7 +2008,11 @@ export async function testSupportAiSandbox(
 // EXECUÇÃO EM TICKETS REAIS & ESCALONAMENTO AUTOMÁTICO PARA EQUIPA HUMANA
 // ============================================================================
 
-async function resolveDefaultAiAgentForTicket(ticket: SupportTicket, explicitAgentId?: string): Promise<SupportAiAgentWithConfig | null> {
+export async function resolveDefaultAiAgentForTicket(
+  ticket: SupportTicket,
+  explicitAgentId?: string,
+  requireAutoRespond = false
+): Promise<SupportAiAgentWithConfig | null> {
   if (explicitAgentId) {
     const chosen = await getSupportAiAgentById(explicitAgentId);
     if (!chosen) {
@@ -1256,16 +2030,30 @@ async function resolveDefaultAiAgentForTicket(ticket: SupportTicket, explicitAge
   }
 
   const { items } = await listSupportAiAgents({ estado: 'activo' });
-  const deptMatch = items.find(
+  const tenantEligible = items.filter(
     (item) =>
       (item.agent.tenant_id === 'global' || item.agent.tenant_id === ticket.tenant_id) &&
+      (!requireAutoRespond || item.config.auto_responder_tickets !== false)
+  );
+  const deptAutoMatch = tenantEligible.find(
+    (item) =>
+      item.config.auto_responder_tickets !== false &&
       (item.agent.departamento_id === ticket.departamento_id ||
         item.agent.departamentos_autorizados.includes(ticket.departamento_id))
+  );
+  if (deptAutoMatch) return deptAutoMatch;
+
+  const deptMatch = tenantEligible.find(
+    (item) =>
+      item.agent.departamento_id === ticket.departamento_id ||
+      item.agent.departamentos_autorizados.includes(ticket.departamento_id)
   );
   if (deptMatch) return deptMatch;
 
   return (
-    items.find((item) => item.agent.tenant_id === 'global' || item.agent.tenant_id === ticket.tenant_id) || null
+    tenantEligible.find((item) => item.config.auto_responder_tickets !== false) ||
+    tenantEligible[0] ||
+    null
   );
 }
 
@@ -1278,6 +2066,7 @@ async function applyAiReplyOrEscalationToTicket(params: {
   modeUsed: SupportAiExecutionMode;
   actor: AuthenticatedUser;
   forceEscalateReason?: string;
+  latestUserMessageText?: string;
 }): Promise<SupportAiTicketExecutionResult> {
   const db = getFirestoreInstance();
   const { ticket, agent, config, reply, faqReferences, modeUsed, actor } = params;
@@ -1296,12 +2085,57 @@ async function applyAiReplyOrEscalationToTicket(params: {
         ? `Confiança (${reply.confianca.toFixed(2)}) abaixo do limiar mínimo (${config.limiar_confianca.toFixed(2)}).`
         : 'Necessária verificação por especialista humano.');
 
-    const targetDeptId = config.fallback_departamento_id || ticket.departamento_id;
+    // Determine target area/department:
+    // Respect explicit non-generic fallback department when configured differently from current dept;
+    // otherwise infer best area matching the ticket/suggested area.
+    let targetDeptId = config.fallback_departamento_id || ticket.departamento_id;
     let targetDeptNome = config.fallback_departamento_nome || ticket.departamento_nome || 'Atendimento Geral';
-    if (targetDeptId) {
-      const dSnap = await db.collection(DEPARTMENTS_COL).doc(targetDeptId).get().catch(() => null);
-      if (dSnap?.exists) targetDeptNome = String(dSnap.data()?.nome || targetDeptNome);
+    let useAreaInference = true;
+
+    if (config.fallback_departamento_id) {
+      const dSnap = await db.collection(DEPARTMENTS_COL).doc(config.fallback_departamento_id).get().catch(() => null);
+      if (dSnap?.exists) {
+        const fbData = dSnap.data() || {};
+        const fbDept = { nome: String(fbData.nome || ''), padrao: Boolean(fbData.padrao) };
+        targetDeptId = dSnap.id;
+        targetDeptNome = fbDept.nome || targetDeptNome;
+        if (
+          !isGenericDefaultDepartment(fbDept) &&
+          targetDeptId !== ticket.departamento_id &&
+          !reply.departamento_sugerido
+        ) {
+          useAreaInference = false;
+        }
+      }
     }
+
+    if (useAreaInference) {
+      const inferredDept = await resolveBestDepartmentForTicket({
+        tenantId: ticket.tenant_id,
+        currentDepartmentId: ticket.departamento_id,
+        currentDepartmentName: ticket.departamento_nome,
+        preferredDepartmentId: targetDeptId,
+        suggestedAreaName: reply.departamento_sugerido,
+        categoria: ticket.categoria,
+        assunto: ticket.assunto,
+        mensagem: params.latestUserMessageText || ticket.ultima_mensagem_preview || '',
+      });
+      targetDeptId = inferredDept.departamentoId;
+      targetDeptNome = inferredDept.departamentoNome;
+    }
+
+    // Immediately pick an eligible human specialist for the destination area
+    const humanSelection = await pickBestHumanSpecialistForArea({
+      ticket: {
+        tenant_id: ticket.tenant_id,
+        categoria: ticket.categoria,
+        departamento_id: targetDeptId,
+      },
+      targetDepartmentId: targetDeptId,
+      excludeAgentIds: [agent.id],
+      allowFallbackToOtherDepts: true,
+    });
+    const assignedHuman = humanSelection.agent;
 
     // 1) Internal note for human staff (NEVER shown to portal user)
     const internalRef = db.collection(MESSAGES_COL).doc();
@@ -1313,7 +2147,9 @@ async function applyAiReplyOrEscalationToTicket(params: {
       remetente_nome: agent.nome,
       remetente_tipo: 'ia',
       tipo: 'nota_interna',
-      conteudo: `[Escalonamento Automático IA · Modo: ${modeUsed} · Confiança: ${reply.confianca.toFixed(2)}]\nMotivo: ${motivo}${
+      conteudo: `[Escalonamento Automático IA · Modo: ${modeUsed} · Confiança: ${reply.confianca.toFixed(2)}]\nÁrea de destino: ${targetDeptNome}${
+        assignedHuman ? ` · Responsável atribuído: ${assignedHuman.nome}` : ''
+      }\nMotivo: ${motivo}${
         faqReferences.length > 0
           ? `\nArtigos consultados: ${faqReferences.map((r) => r.titulo).join('; ')}`
           : ''
@@ -1323,8 +2159,9 @@ async function applyAiReplyOrEscalationToTicket(params: {
     };
 
     // 2) Public polite handoff message to user
-    const handoffText =
-      'A sua solicitação foi encaminhada para um especialista da nossa equipa de atendimento, que dará continuidade em breve.';
+    const handoffText = assignedHuman
+      ? `A sua solicitação foi encaminhada para a área ${targetDeptNome} e atribuída a ${assignedHuman.nome}, que dará continuidade ao atendimento em breve.`
+      : `A sua solicitação foi encaminhada para a fila da área ${targetDeptNome}, onde um responsável da equipa de atendimento dará continuidade em breve.`;
     const publicRef = db.collection(MESSAGES_COL).doc();
     const publicMsg: SupportMessage = {
       id: publicRef.id,
@@ -1352,13 +2189,15 @@ async function applyAiReplyOrEscalationToTicket(params: {
       tenant_id: ticket.tenant_id,
       de_responsavel_id: ticket.responsavel_id || agent.id,
       de_responsavel_nome: ticket.responsavel_nome || agent.nome,
-      para_responsavel_id: null,
-      para_responsavel_nome: null,
+      para_responsavel_id: assignedHuman ? assignedHuman.id : null,
+      para_responsavel_nome: assignedHuman ? assignedHuman.nome : null,
       de_departamento_id: ticket.departamento_id,
       de_departamento_nome: ticket.departamento_nome || '',
       para_departamento_id: targetDeptId,
       para_departamento_nome: targetDeptNome,
-      motivo: `Escalonamento automático IA: ${motivo}`,
+      motivo: assignedHuman
+        ? `Escalonamento automático IA (${targetDeptNome}) para ${assignedHuman.nome}: ${motivo}`
+        : `Escalonamento automático IA: ${motivo}`,
       actor_id: actor.uid,
       actor_email: actor.email || 'ia-engine',
       created_at: nowIso,
@@ -1368,13 +2207,16 @@ async function applyAiReplyOrEscalationToTicket(params: {
       ticket_id: ticket.id,
       tenant_id: ticket.tenant_id,
       tipo: 'escalado_humano',
-      descricao: `Agente IA "${agent.nome}" escalonou o pedido para fila humana (${targetDeptNome}): ${motivo}`,
+      descricao: assignedHuman
+        ? `Agente IA "${agent.nome}" encaminhou o pedido para ${targetDeptNome} sob responsabilidade de ${assignedHuman.nome}: ${motivo}`
+        : `Agente IA "${agent.nome}" escalonou o pedido para fila humana (${targetDeptNome}): ${motivo}`,
       actor_id: agent.id,
       actor_nome: agent.nome,
       metadata: {
         confianca: reply.confianca,
         motivo,
         departamento_destino: targetDeptId,
+        responsavel_destino: assignedHuman?.id || null,
         modo: modeUsed,
       },
       created_at: nowIso,
@@ -1382,10 +2224,10 @@ async function applyAiReplyOrEscalationToTicket(params: {
     batch.update(ticketRef, {
       departamento_id: targetDeptId,
       departamento_nome: targetDeptNome,
-      responsavel_id: null,
-      responsavel_nome: null,
-      responsavel_tipo: null,
-      estado: 'aberto',
+      responsavel_id: assignedHuman ? assignedHuman.id : null,
+      responsavel_nome: assignedHuman ? assignedHuman.nome : null,
+      responsavel_tipo: assignedHuman ? 'humano' : null,
+      estado: assignedHuman ? 'em_atendimento' : 'aberto',
       total_mensagens: Number(ticket.total_mensagens || 1) + 2,
       ultima_mensagem_por: 'ia',
       ultima_mensagem_preview: handoffText.slice(0, 180),
@@ -1404,9 +2246,10 @@ async function applyAiReplyOrEscalationToTicket(params: {
     );
     await batch.commit();
 
-    if (ticket.responsavel_id === agent.id) {
-      await recalculateSupportAgentLoad(agent.id);
-    }
+    await Promise.all([
+      ticket.responsavel_id === agent.id ? recalculateSupportAgentLoad(agent.id) : Promise.resolve(),
+      assignedHuman ? recalculateSupportAgentLoad(assignedHuman.id) : Promise.resolve(),
+    ]);
 
     // Notify Superadmin / support queue about escalated ticket
     try {
@@ -1414,8 +2257,10 @@ async function applyAiReplyOrEscalationToTicket(params: {
         tenant_id: 'global',
         destinatario_id: 'super_admin',
         destinatario_role: 'super_admin',
-        titulo: `Ticket ${ticket.codigo} escalonado pela IA`,
-        mensagem: `Agente "${agent.nome}" encaminhou "${ticket.assunto}" para ${targetDeptNome}: ${motivo}`,
+        titulo: `Ticket ${ticket.codigo} encaminhado pela IA`,
+        mensagem: assignedHuman
+          ? `Agente "${agent.nome}" encaminhou "${ticket.assunto}" para ${targetDeptNome} (${assignedHuman.nome}): ${motivo}`
+          : `Agente "${agent.nome}" encaminhou "${ticket.assunto}" para ${targetDeptNome}: ${motivo}`,
         tipo: 'aviso',
         lido: false,
         ticket_id: ticket.id,
@@ -1423,6 +2268,34 @@ async function applyAiReplyOrEscalationToTicket(params: {
         created_at: nowIso,
       });
     } catch {}
+
+    // Notify assigned human specialist immediately
+    if (assignedHuman?.uid && assignedHuman.uid !== actor.uid) {
+      try {
+        await db.collection(NOTIFICATIONS_COL).add({
+          tenant_id: 'global',
+          destinatario_id: assignedHuman.uid,
+          destinatario_email: assignedHuman.email || '',
+          destinatario_role: 'suporte',
+          titulo: `Solicitação atribuída pela IA (${ticket.codigo})`,
+          mensagem: `O pedido "${ticket.assunto}" foi encaminhado para a sua área (${targetDeptNome}) e atribuído a si.`,
+          tipo: ticket.prioridade === 'urgente' ? 'urgente' : 'info',
+          lido: false,
+          ticket_id: ticket.id,
+          link_tab: 'assistant_tickets',
+          created_at: nowIso,
+        });
+      } catch {}
+    }
+
+    // Notify requesting portal user immediately about forwarding / assignment
+    await emitRequesterForwardingNotification({
+      ticket,
+      departamentoNome: targetDeptNome,
+      responsavelNome: assignedHuman?.nome || null,
+      responsavelTipo: assignedHuman ? 'humano' : null,
+      motivo,
+    });
 
     const refreshed = await ticketRef.get();
     return {
@@ -1505,12 +2378,13 @@ async function applyAiReplyOrEscalationToTicket(params: {
 
   await recalculateSupportAgentLoad(agent.id);
 
-  // Notify portal requester
+  // Notify portal requester immediately
   if (ticket.solicitante_id) {
     try {
       await db.collection(NOTIFICATIONS_COL).add({
         tenant_id: ticket.tenant_id,
         destinatario_id: ticket.solicitante_id,
+        destinatario_email: ticket.solicitante_email || '',
         destinatario_role: ticket.solicitante_role || 'user',
         titulo: `Nova resposta no pedido ${ticket.codigo}`,
         mensagem: `${agent.nome} respondeu ao pedido "${ticket.assunto}".`,
@@ -1539,6 +2413,7 @@ export async function runSupportAiForTicket(params: {
   agentId?: string;
   actor: AuthenticatedUser;
   idempotencyKey?: string;
+  autoEscalateOnError?: boolean;
 }): Promise<SupportAiTicketExecutionResult | null> {
   const idem = await getIdempotentResult<SupportAiTicketExecutionResult>(
     `sup_ai_ticket_${params.ticketId}`,
@@ -1588,6 +2463,7 @@ export async function runSupportAiForTicket(params: {
       modeUsed: config.modo_execucao,
       actor: params.actor,
       forceEscalateReason: `Limite máximo de turnos automáticos IA atingido (${iaTurnCount}/${config.max_turnos_ia}).`,
+      latestUserMessageText: lastUserMsg,
     });
     await saveIdempotentResult(`sup_ai_ticket_${params.ticketId}`, params.idempotencyKey, escalated);
     return escalated;
@@ -1608,6 +2484,7 @@ export async function runSupportAiForTicket(params: {
       modeUsed: config.modo_execucao,
       actor: params.actor,
       forceEscalateReason: `Palavra-chave de escalonamento detectada: "${matchedKw}".`,
+      latestUserMessageText: lastUserMsg,
     });
     await saveIdempotentResult(`sup_ai_ticket_${params.ticketId}`, params.idempotencyKey, escalated);
     return escalated;
@@ -1629,42 +2506,122 @@ export async function runSupportAiForTicket(params: {
   let modeUsed: SupportAiExecutionMode = config.modo_execucao;
   let aiReply: StructuredAiModelReply;
 
-  if (config.modo_execucao === 'n8n_webhook') {
-    aiReply = await invokeN8nWebhook({
-      webhookUrl: config.n8n_webhook_url || '',
-      payload: {
+  const runLiveWorkflow = async (): Promise<StructuredAiModelReply> => {
+    const execResult = await executeN8nWorkflowGraph({
+      workflow: config.n8n_workflow!,
+      agent,
+      config,
+      triggerInput: {
         sandbox: false,
         ticket_id: ticket.id,
         codigo: ticket.codigo,
         tenant_id: ticket.tenant_id,
-        agent_id: agent.id,
-        agent_nome: agent.nome,
+        role: ticket.solicitante_role || 'tenant_admin',
         assunto: ticket.assunto,
-        categoria: ticket.categoria,
+        mensagem: lastUserMsg,
         conversa: conversationText,
         artigos_faq: kb.snippets,
       },
-    });
-  } else if (config.modo_execucao === 'hibrido' && config.n8n_webhook_url) {
-    try {
-      aiReply = await invokeN8nWebhook({
-        webhookUrl: config.n8n_webhook_url,
-        payload: {
-          sandbox: false,
-          ticket_id: ticket.id,
-          codigo: ticket.codigo,
-          tenant_id: ticket.tenant_id,
-          agent_id: agent.id,
-          agent_nome: agent.nome,
-          assunto: ticket.assunto,
-          categoria: ticket.categoria,
-          conversa: conversationText,
-          artigos_faq: kb.snippets,
+      callbacks: {
+        retrieveFaq: (q) =>
+          retrieveRelevantFaqForAi({
+            queryText: q,
+            tenantId: ticket.tenant_id,
+            requesterRole: ticket.solicitante_role,
+            limit: 5,
+          }),
+        invokeAi: (opts) =>
+          invokeAiModelStructured({
+            config,
+            agent,
+            subject: opts.subject,
+            conversationText: opts.conversationText,
+            faqSnippets: opts.faqSnippets,
+            modelOverride: opts.modelOverride,
+            systemPromptOverride: opts.systemPromptOverride,
+          }),
+        assertSafeUrl: assertSafeWebhookUrl,
+        sendEmail: async ({ to, subject, body }) => {
+          await db.collection('email_queue').add({
+            to,
+            subject,
+            text: body,
+            ticket_id: ticket.id,
+            agent_id: agent.id,
+            status: 'pending',
+            created_at: new Date().toISOString(),
+          });
+          return { dispatched: true, channel: 'email_queue' };
         },
-      });
-      modeUsed = 'n8n_webhook';
-    } catch {
-      aiReply = await invokeGeminiStructured({
+      },
+    });
+    if (execResult.status === 'error' || !execResult.finalReply) {
+      throw new SupportAiError(execResult.error || 'Erro ao executar fluxo n8n.', 'n8n_workflow_error', 502);
+    }
+    return execResult.finalReply;
+  };
+
+  try {
+    if (config.modo_execucao === 'n8n_webhook') {
+      if (isN8nWorkflowConfigured(config.n8n_workflow)) {
+        aiReply = await runLiveWorkflow();
+      } else if (config.n8n_webhook_url) {
+        aiReply = await invokeN8nWebhook({
+          webhookUrl: config.n8n_webhook_url,
+          payload: {
+            sandbox: false,
+            ticket_id: ticket.id,
+            codigo: ticket.codigo,
+            tenant_id: ticket.tenant_id,
+            agent_id: agent.id,
+            agent_nome: agent.nome,
+            assunto: ticket.assunto,
+            categoria: ticket.categoria,
+            conversa: conversationText,
+            artigos_faq: kb.snippets,
+          },
+        });
+      } else {
+        throw new SupportAiError(
+          'Agente n8n sem fluxo visual nem webhook HTTPS configurado.',
+          'n8n_configuration_required',
+          422
+        );
+      }
+    } else if (config.modo_execucao === 'hibrido' && isN8nAgentConfigured(config.n8n_webhook_url, config.n8n_workflow)) {
+      try {
+        if (isN8nWorkflowConfigured(config.n8n_workflow)) {
+          aiReply = await runLiveWorkflow();
+        } else {
+          aiReply = await invokeN8nWebhook({
+            webhookUrl: config.n8n_webhook_url || '',
+            payload: {
+              sandbox: false,
+              ticket_id: ticket.id,
+              codigo: ticket.codigo,
+              tenant_id: ticket.tenant_id,
+              agent_id: agent.id,
+              agent_nome: agent.nome,
+              assunto: ticket.assunto,
+              categoria: ticket.categoria,
+              conversa: conversationText,
+              artigos_faq: kb.snippets,
+            },
+          });
+        }
+        modeUsed = 'n8n_webhook';
+      } catch {
+        aiReply = await invokeAiModelStructured({
+          config,
+          agent,
+          subject: ticket.assunto,
+          conversationText,
+          faqSnippets: kb.snippets,
+        });
+        modeUsed = 'gemini_direct';
+      }
+    } else {
+      aiReply = await invokeAiModelStructured({
         config,
         agent,
         subject: ticket.assunto,
@@ -1673,15 +2630,24 @@ export async function runSupportAiForTicket(params: {
       });
       modeUsed = 'gemini_direct';
     }
-  } else {
-    aiReply = await invokeGeminiStructured({
-      config,
+  } catch (err: any) {
+    if (!params.autoEscalateOnError) {
+      throw err;
+    }
+    const errReason = `Assistente IA indisponível no momento (${err?.message || 'falha de execução'}). Encaminhado automaticamente para atendimento responsável.`;
+    const escalatedOnErr = await applyAiReplyOrEscalationToTicket({
+      ticket,
       agent,
-      subject: ticket.assunto,
-      conversationText,
-      faqSnippets: kb.snippets,
+      config,
+      reply: { resposta: '', confianca: 0, escalonar_humano: true },
+      faqReferences: kb.references,
+      modeUsed,
+      actor: params.actor,
+      forceEscalateReason: errReason,
+      latestUserMessageText: lastUserMsg,
     });
-    modeUsed = 'gemini_direct';
+    await saveIdempotentResult(`sup_ai_ticket_${params.ticketId}`, params.idempotencyKey, escalatedOnErr);
+    return escalatedOnErr;
   }
 
   const executionResult = await applyAiReplyOrEscalationToTicket({
@@ -1692,6 +2658,7 @@ export async function runSupportAiForTicket(params: {
     faqReferences: kb.references,
     modeUsed,
     actor: params.actor,
+    latestUserMessageText: lastUserMsg,
   });
 
   await saveIdempotentResult(`sup_ai_ticket_${params.ticketId}`, params.idempotencyKey, executionResult);

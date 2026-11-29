@@ -146,6 +146,7 @@ export const FaqManagementModule: React.FC<FaqManagementModuleProps> = ({
   // Confirm delete modal state
   const [deleteTarget, setDeleteTarget] = useState<{ type: 'category' | 'article'; id: string; label: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [seedingCatalog, setSeedingCatalog] = useState(false);
 
   const notify = (msg: string, type: 'sucesso' | 'erro' | 'info' = 'info') => {
     if (showNotification) showNotification(msg, type);
@@ -229,6 +230,34 @@ export const FaqManagementModule: React.FC<FaqManagementModuleProps> = ({
       void fetchArticles();
     }
   }, [activeSubTab, fetchOverview, fetchArticles]);
+
+  const handleSeedTenantCatalog = async () => {
+    setSeedingCatalog(true);
+    setErrorMsg('');
+    try {
+      const headers = await buildAdminHeaders(true);
+      const res = await fetch('/api/superadmin/faq/seed-tenant-catalog', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({ overwriteExisting: false }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Erro ao sincronizar base de conhecimento dos módulos.');
+      notify(
+        `Base dos módulos sincronizada: ${data.categoriesCreated ?? 0} categorias e ${data.articlesCreated ?? 0} itens adicionados.`,
+        'sucesso'
+      );
+      await Promise.all([
+        fetchCategories(),
+        activeSubTab === 'faq_overview' ? fetchOverview() : fetchArticles(),
+      ]);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Erro ao sincronizar guias dos módulos.');
+    } finally {
+      setSeedingCatalog(false);
+    }
+  };
 
   const openNewCategoryModal = () => {
     setEditingCat(null);
@@ -545,6 +574,15 @@ export const FaqManagementModule: React.FC<FaqManagementModuleProps> = ({
             </button>
           ) : activeSubTab === 'faq_overview' ? (
             <>
+              <button
+                type="button"
+                disabled={seedingCatalog}
+                onClick={handleSeedTenantCatalog}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${seedingCatalog ? 'animate-spin' : ''}`} />
+                <span>Sincronizar Guias Tenant</span>
+              </button>
               <button
                 type="button"
                 onClick={openNewCategoryModal}

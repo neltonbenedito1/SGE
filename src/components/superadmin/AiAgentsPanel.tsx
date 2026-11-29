@@ -14,9 +14,20 @@ import {
   RefreshCw,
   BookOpen,
   GitBranch,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Workflow,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
 import { getCookie } from '../../lib/cookies';
+import {
+  AI_MODEL_CATALOG,
+  AI_PROVIDER_LABELS,
+  AI_PROVIDER_ORDER,
+  getAiModelSpec,
+} from '../../shared/aiModels';
+import { N8nWorkflowStudio } from './N8nWorkflowStudio';
 import type {
   SupportAgentStatus,
   SupportAiAgentWithConfig,
@@ -32,7 +43,7 @@ interface AiAgentsPanelProps {
   supportContext?: SupportContextSnapshot | null;
   departments: SupportDepartment[];
   showNotification?: (message: string, type?: 'sucesso' | 'erro' | 'info') => void;
-  tenantsList?: Array<{ id: string; nome: string }>;
+  tenantsList?: Array<{ id: string; nome: string; plano_id?: string; plano_nome?: string }>;
 }
 
 async function buildAdminHeaders(includeJson = true, idempotencyKey?: string): Promise<Record<string, string>> {
@@ -82,9 +93,13 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
     geminiConfigured: false,
     n8nSecretConfigured: false,
     defaultModel: 'gemini-4-hydrogen',
+    configuredEnvProviders: [],
   });
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  // Visual n8n Automation Studio tab state
+  const [configuringAgentId, setConfiguringAgentId] = useState<string | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -104,6 +119,9 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
   const [formFallbackDeptId, setFormFallbackDeptId] = useState('');
   const [formEstado, setFormEstado] = useState<SupportAgentStatus>('activo');
   const [formModelo, setFormModelo] = useState<SupportAiModel>('gemini-4-hydrogen');
+  const [formApiKey, setFormApiKey] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [formClearApiKey, setFormClearApiKey] = useState(false);
   const [formModo, setFormModo] = useState<SupportAiExecutionMode>('gemini_direct');
   const [formWebhookUrl, setFormWebhookUrl] = useState('');
   const [formPersonalidade, setFormPersonalidade] = useState('Profissional, objectivo e claro');
@@ -131,6 +149,12 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
   };
 
   const activeDepartments = useMemo(() => departments.filter((d) => d.ativo), [departments]);
+  const selectedModelSpec = useMemo(() => getAiModelSpec(formModelo), [formModelo]);
+
+  const configuringItem = useMemo(
+    () => (configuringAgentId ? items.find((i) => i.agent.id === configuringAgentId) || null : null),
+    [items, configuringAgentId]
+  );
 
   const fetchAgents = useCallback(async () => {
     setLoading(true);
@@ -172,6 +196,9 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
     setFormFallbackDeptId(defaultDept);
     setFormEstado('activo');
     setFormModelo('gemini-4-hydrogen');
+    setFormApiKey('');
+    setShowApiKey(false);
+    setFormClearApiKey(false);
     setFormModo('gemini_direct');
     setFormWebhookUrl('');
     setFormPersonalidade('Profissional, objectivo e claro');
@@ -198,6 +225,9 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
     setFormFallbackDeptId(config.fallback_departamento_id || agent.departamento_id);
     setFormEstado(agent.estado);
     setFormModelo(config.modelo || 'gemini-4-hydrogen');
+    setFormApiKey('');
+    setShowApiKey(false);
+    setFormClearApiKey(false);
     setFormModo(config.modo_execucao || 'gemini_direct');
     setFormWebhookUrl(config.n8n_webhook_url || '');
     setFormPersonalidade(config.personalidade || 'Profissional, objectivo e claro');
@@ -248,6 +278,11 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
       if (formEmail.trim()) {
         payload.email = formEmail.trim().toLowerCase();
       }
+      if (formApiKey.trim()) {
+        payload.api_key = formApiKey.trim();
+      } else if (editingItem && formClearApiKey) {
+        payload.clear_api_key = true;
+      }
 
       const headers = await buildAdminHeaders(
         true,
@@ -269,7 +304,20 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
       if (!res.ok) throw new Error(data.error || data.message || 'Erro ao guardar agente IA.');
 
       setIsModalOpen(false);
-      notify(editingItem ? 'Agente IA actualizado com sucesso.' : 'Agente IA criado com sucesso.', 'sucesso');
+      const createdItem: SupportAiAgentWithConfig | undefined = data.item;
+      if (
+        !editingItem &&
+        createdItem?.config?.modo_execucao === 'n8n_webhook' &&
+        !createdItem.config.n8n_webhook_url &&
+        !createdItem.config.n8n_workflow_configurado
+      ) {
+        notify(
+          'Agente n8n criado em estado inactivo. Clique em "Configurar" para montar o fluxo visual n8n e activar.',
+          'info'
+        );
+      } else {
+        notify(editingItem ? 'Agente IA actualizado com sucesso.' : 'Agente IA criado com sucesso.', 'sucesso');
+      }
       await fetchAgents();
     } catch (err: any) {
       setModalError(err.message || 'Erro ao guardar agente IA.');
@@ -279,6 +327,7 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
   };
 
   const handleToggleStatus = async (item: SupportAiAgentWithConfig, nextStatus: SupportAgentStatus) => {
+    setErrorMsg('');
     try {
       const headers = await buildAdminHeaders(true);
       const res = await fetch(`/api/superadmin/assistant/ai-agents/${item.agent.id}`, {
@@ -325,15 +374,24 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
 
   const isSandboxProviderReady = useMemo(() => {
     if (!sandboxItem) return false;
-    const mode = sandboxItem.config.modo_execucao;
-    const hasWebhook = Boolean(sandboxItem.config.n8n_webhook_url?.trim());
+    const { config } = sandboxItem;
+    const mode = config.modo_execucao;
+    const hasWebhook = Boolean(config.n8n_webhook_url?.trim());
+    const hasWorkflow = Boolean(config.n8n_workflow_configurado);
+    const modelSpec = getAiModelSpec(config.modelo);
+    const envProviders = providerStatus.configuredEnvProviders || [];
+    const modelKeyReady =
+      Boolean(config.api_key_configurada) ||
+      envProviders.includes(modelSpec.provider) ||
+      (modelSpec.provider === 'google' && providerStatus.geminiConfigured);
+
     if (mode === 'n8n_webhook') {
-      return providerStatus.n8nSecretConfigured && hasWebhook;
+      return hasWorkflow || (providerStatus.n8nSecretConfigured && hasWebhook);
     }
     if (mode === 'hibrido') {
-      return providerStatus.geminiConfigured || (providerStatus.n8nSecretConfigured && hasWebhook);
+      return modelKeyReady || hasWorkflow || (providerStatus.n8nSecretConfigured && hasWebhook);
     }
-    return providerStatus.geminiConfigured;
+    return modelKeyReady;
   }, [sandboxItem, providerStatus]);
 
   const handleRunSandbox = async (e: React.FormEvent) => {
@@ -370,6 +428,22 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
     }
   };
 
+  // If user clicked "Configurar" on an n8n agent, render the built-in n8n Visual Studio tab
+  if (configuringItem) {
+    return (
+      <N8nWorkflowStudio
+        agentItem={configuringItem}
+        buildAdminHeaders={(includeJson) => buildAdminHeaders(includeJson)}
+        tenantsList={tenantsList}
+        onClose={() => setConfiguringAgentId(null)}
+        onAgentUpdated={(updated) => {
+          setItems((prev) => prev.map((it) => (it.agent.id === updated.agent.id ? updated : it)));
+        }}
+        showNotification={showNotification}
+      />
+    );
+  }
+
   return (
     <div className="space-y-5">
       {errorMsg && (
@@ -384,14 +458,16 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
         </div>
       )}
 
-      {/* Server Integration Status Strip (Read-Only Env Readiness — ZERO key inputs) */}
+      {/* Server Integration Status Strip */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
             <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
             <span>{t('aiAgents.env_status_title')}</span>
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">{t('aiAgents.env_security_note')}</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {t('aiAgents.env_security_note_encrypted')}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
@@ -478,7 +554,7 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
             <button
               type="button"
               onClick={openCreateModal}
-              className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>{t('aiAgents.new_agent')}</span>
@@ -514,6 +590,10 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {items.map((item) => {
             const { agent, config } = item;
+            const modelSpec = getAiModelSpec(config.modelo);
+            const usesN8n = config.modo_execucao === 'n8n_webhook' || config.modo_execucao === 'hibrido';
+            const n8nConfigured = Boolean(config.n8n_workflow_configurado || config.n8n_webhook_url?.trim());
+
             return (
               <div
                 key={agent.id}
@@ -533,12 +613,39 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {agent.departamento_nome || 'Geral'} · {t(`aiAgents.mode_${config.modo_execucao}`)} ·{' '}
-                      <span className="font-mono">{config.modelo}</span>
+                      <span>{modelSpec.providerLabel}</span> (<span className="font-mono">{config.modelo}</span>)
                     </p>
                   </div>
+
+                  {config.api_key_configurada && (
+                    <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-md whitespace-nowrap shrink-0">
+                      API: {config.api_key_hint || 'Cifrada'}
+                    </span>
+                  )}
                 </div>
 
                 <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{config.prompt_sistema}</p>
+
+                {usesN8n && (
+                  <div
+                    className={`px-3 py-2 rounded-lg border text-[11px] flex items-center justify-between gap-2 ${
+                      n8nConfigured
+                        ? 'bg-emerald-500/5 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Workflow className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {config.n8n_workflow_configurado
+                          ? `Fluxo visual n8n configurado (${config.n8n_workflow?.nodes?.length || 0} nós)`
+                          : config.n8n_webhook_url
+                          ? 'Webhook HTTPS externo configurado'
+                          : 'Pendente: clique em Configurar para montar a automação n8n antes de activar'}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-center">
                   <div>
@@ -580,10 +687,21 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
 
                   {canConfigureAi && (
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {usesN8n && (
+                        <button
+                          type="button"
+                          onClick={() => setConfiguringAgentId(agent.id)}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Workflow className="w-3 h-3" />
+                          <span>{t('aiAgents.action_configure_n8n')}</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => openSandbox(item)}
-                        className="px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold flex items-center gap-1 hover:bg-indigo-100 cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold flex items-center gap-1 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Play className="w-3 h-3" />
                         <span>{t('aiAgents.action_test')}</span>
@@ -592,7 +710,7 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => openEditModal(item)}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Edit3 className="w-3 h-3" />
                         <span>{t('assistant.action_edit')}</span>
@@ -603,7 +721,7 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
                         onClick={() =>
                           void handleToggleStatus(item, agent.estado === 'activo' ? 'inactivo' : 'activo')
                         }
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         {agent.estado === 'activo' ? t('aiAgents.action_pause') : t('aiAgents.action_activate')}
                       </button>
@@ -766,33 +884,115 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
 
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {t('aiAgents.field_model')}
+                    {t('aiAgents.field_model_multi')}
                   </label>
                   <select
                     value={formModelo}
-                    onChange={(e) => setFormModelo(e.target.value as SupportAiModel)}
+                    onChange={(e) => {
+                      setFormModelo(e.target.value);
+                      setFormClearApiKey(false);
+                    }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white"
                   >
-                    <option value="gemini-4-hydrogen">{t('aiAgents.model_hydrogen')}</option>
-                    <option value="gemini-3.1-flash-lite">{t('aiAgents.model_flash_lite')}</option>
+                    {AI_PROVIDER_ORDER.map((provId) => {
+                      const models = AI_MODEL_CATALOG.filter((m) => m.provider === provId);
+                      if (models.length === 0) return null;
+                      return (
+                        <optgroup key={provId} label={AI_PROVIDER_LABELS[provId]}>
+                          {models.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      );
+                    })}
                   </select>
                 </div>
+              </div>
+
+              {/* Dynamic Provider API Key Input corresponding to selected model */}
+              <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span>
+                      {t('aiAgents.field_api_key_for')} {selectedModelSpec.providerLabel}
+                    </span>
+                  </label>
+
+                  {editingItem?.config.api_key_configurada &&
+                    editingItem.config.provedor === selectedModelSpec.provider &&
+                    !formClearApiKey && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded">
+                          Guardada: {editingItem.config.api_key_hint || '••••'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormClearApiKey(true);
+                            setFormApiKey('');
+                          }}
+                          className="text-[10px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Remover
+                        </button>
+                      </div>
+                    )}
+                </div>
+
+                <div className="relative flex items-center">
+                  <input
+                    type={showApiKey ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={formApiKey}
+                    onChange={(e) => {
+                      setFormApiKey(e.target.value);
+                      if (e.target.value.trim()) setFormClearApiKey(false);
+                    }}
+                    placeholder={
+                      editingItem?.config.api_key_configurada &&
+                      editingItem.config.provedor === selectedModelSpec.provider &&
+                      !formClearApiKey
+                        ? 'Introduza uma nova chave apenas se desejar substituir a actual...'
+                        : `${selectedModelSpec.keyPlaceholder} (opcional se ${selectedModelSpec.apiKeyEnvVar} existir no servidor)`
+                    }
+                    className="w-full pl-3 pr-9 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKey((s) => !s)}
+                    title={showApiKey ? 'Ocultar chave' : 'Mostrar chave'}
+                    className="absolute right-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                  A chave é cifrada com AES-256-GCM no servidor ao guardar e nunca é exposta após a gravação.
+                  {formClearApiKey && (
+                    <span className="text-amber-600 dark:text-amber-400 font-semibold ml-1">
+                      A chave actual será removida ao guardar.
+                    </span>
+                  )}
+                </p>
               </div>
 
               {(formModo === 'n8n_webhook' || formModo === 'hibrido') && (
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {t('aiAgents.field_webhook_url')}
+                    {t('aiAgents.field_webhook_url_optional')}
                   </label>
                   <input
                     type="url"
-                    required
                     value={formWebhookUrl}
                     onChange={(e) => setFormWebhookUrl(e.target.value)}
-                    placeholder="https://n8n.instituicao.example/webhook/sge-suporte"
+                    placeholder="https://n8n.instituicao.example/webhook/sge-suporte (opcional)"
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-mono"
                   />
-                  <p className="text-[10px] text-slate-500 mt-1">{t('aiAgents.field_webhook_hint')}</p>
+                  <p className="text-[10px] text-slate-500 mt-1">{t('aiAgents.field_webhook_optional_hint')}</p>
                 </div>
               )}
 
@@ -924,7 +1124,9 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">{t('aiAgents.sandbox_title')}</h3>
-                <p className="text-[11px] text-slate-500">{sandboxItem.agent.nome}</p>
+                <p className="text-[11px] text-slate-500">
+                  {sandboxItem.agent.nome} · <span className="font-mono">{sandboxItem.config.modelo}</span>
+                </p>
               </div>
               <button
                 type="button"
@@ -1056,6 +1258,24 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
                   <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium">
                     Motivo do escalonamento: {sbResult.motivo_escalonamento}
                   </p>
+                )}
+
+                {Array.isArray(sbResult.workflow_traces) && sbResult.workflow_traces.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1">
+                    <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Passos Executados no Fluxo n8n:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {sbResult.workflow_traces.map((tr) => (
+                        <span
+                          key={tr.nodeId + tr.startedAt}
+                          className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono tabular-nums text-slate-700 dark:text-slate-300"
+                        >
+                          {tr.nodeName} ({tr.durationMs}ms)
+                        </span>
+                      ))}
+                    </div>
+                  </div>
                 )}
 
                 <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1">

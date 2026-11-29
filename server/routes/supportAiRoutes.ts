@@ -17,19 +17,44 @@ import {
   SupportAiAgentUpdateSchema,
   SupportAiSandboxTestSchema,
   SupportAiTicketRespondSchema,
+  SupportAiWorkflowExecuteNodeSchema,
+  SupportAiWorkflowExecuteSchema,
+  SupportAiWorkflowSaveSchema,
+  TenantPluginCreateSchema,
+  TenantPluginUpdateSchema,
+  TenantWebhookCreateSchema,
+  TenantWebhookUpdateSchema,
+  WorkflowVersionCreateSchema,
 } from '../../src/shared/schemas';
 import {
   createSupportAiAgent,
   deleteSupportAiAgent,
+  executeSupportAiSingleWorkflowNode,
+  executeSupportAiWorkflowSandbox,
   getSupportAiAgentById,
   handleN8nInboundReply,
   listSupportAiAgents,
   runSupportAiForTicket,
+  saveSupportAiWorkflow,
   SupportAiError,
   testSupportAiSandbox,
   updateSupportAiAgent,
   verifyN8nWebhookRequest,
 } from '../services/supportAiService';
+import {
+  createTenantPlugin,
+  createTenantWebhook,
+  createWorkflowVersionSnapshot,
+  deleteTenantPlugin,
+  deleteTenantWebhook,
+  getWorkflowVersionById,
+  listTenantPlugins,
+  listTenantWebhooks,
+  listWorkflowVersions,
+  updateTenantPlugin,
+  updateTenantWebhook,
+  verifyTenantWebhookInboundRequest,
+} from '../services/workflowResourcesService';
 import type { SupportAgentStatus } from '../../src/types';
 
 function enforceCsrfForSessionCookie(req: Request, res: Response, next: NextFunction): any {
@@ -205,6 +230,368 @@ export function registerSupportAiRoutes(app: Express): void {
     }
   );
 
+  app.put(
+    '/api/superadmin/assistant/ai-agents/:id/workflow',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      const parsed = SupportAiWorkflowSaveSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Definição de fluxo n8n inválida.',
+          issues: parsed.error.issues,
+        });
+      }
+      try {
+        const updated = await saveSupportAiWorkflow(
+          req.params.id,
+          parsed.data,
+          req.supportContext!.caller,
+          getClientMeta(req)
+        );
+        if (!updated) return res.status(404).json({ error: 'Agente IA não encontrado.' });
+        return res.json({ item: updated });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao guardar fluxo n8n do agente IA.');
+      }
+    }
+  );
+
+  app.post(
+    '/api/superadmin/assistant/ai-agents/:id/workflow/execute',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    aiLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      const parsed = SupportAiWorkflowExecuteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Parâmetros inválidos para executar fluxo n8n.',
+          issues: parsed.error.issues,
+        });
+      }
+      try {
+        const result = await executeSupportAiWorkflowSandbox(req.params.id, parsed.data);
+        if (!result) return res.status(404).json({ error: 'Agente IA não encontrado.' });
+        return res.json({ execution: result });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao executar fluxo de automação n8n.');
+      }
+    }
+  );
+
+  app.post(
+    '/api/superadmin/assistant/ai-agents/:id/workflow/execute-node',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    aiLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      const parsed = SupportAiWorkflowExecuteNodeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Parâmetros inválidos para executar nó individual.',
+          issues: parsed.error.issues,
+        });
+      }
+      try {
+        const result = await executeSupportAiSingleWorkflowNode(req.params.id, parsed.data);
+        if (!result) return res.status(404).json({ error: 'Agente IA não encontrado.' });
+        return res.json(result);
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao executar nó individual.');
+      }
+    }
+  );
+
+  app.get(
+    '/api/superadmin/assistant/ai-agents/:id/workflow/versions',
+    requireSupportPermission('visualizar'),
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const ctx = req.supportContext!;
+        const tenantScope =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : undefined;
+        const items = await listWorkflowVersions(req.params.id, tenantScope);
+        return res.json({ items });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao listar versões do fluxo.');
+      }
+    }
+  );
+
+  app.post(
+    '/api/superadmin/assistant/ai-agents/:id/workflow/versions',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      const parsed = WorkflowVersionCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Dados inválidos para criar versão.',
+          issues: parsed.error.issues,
+        });
+      }
+      try {
+        const existing = await getSupportAiAgentById(req.params.id);
+        if (!existing) return res.status(404).json({ error: 'Agente IA não encontrado.' });
+        const item = await createWorkflowVersionSnapshot({
+          agentId: req.params.id,
+          tenantId: existing.agent.tenant_id,
+          workflow: parsed.data.n8n_workflow,
+          n8nWebhookUrl: parsed.data.n8n_webhook_url,
+          label: parsed.data.label,
+          isDraft: parsed.data.is_draft,
+          actor: req.supportContext!.caller,
+        });
+        return res.status(201).json({ item });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao guardar versão do fluxo.');
+      }
+    }
+  );
+
+  app.post(
+    '/api/superadmin/assistant/ai-agents/:id/workflow/versions/:versionId/restore',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const ctx = req.supportContext!;
+        const tenantScope =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : undefined;
+        const ver = await getWorkflowVersionById(req.params.id, req.params.versionId, tenantScope);
+        if (!ver) return res.status(404).json({ error: 'Versão do fluxo não encontrada.' });
+
+        const updated = await saveSupportAiWorkflow(
+          req.params.id,
+          {
+            n8n_workflow: ver.workflow,
+            n8n_webhook_url: ver.n8n_webhook_url,
+            activate: false,
+            versionLabel: `Restaurada: ${ver.label}`,
+          },
+          ctx.caller,
+          getClientMeta(req)
+        );
+        if (!updated) return res.status(404).json({ error: 'Agente IA não encontrado.' });
+        return res.json({ item: updated, restoredVersion: ver });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao restaurar versão do fluxo.');
+      }
+    }
+  );
+
+  app.get(
+    '/api/superadmin/assistant/workflow-webhooks',
+    requireSupportPermission('visualizar'),
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const ctx = req.supportContext!;
+        const requestedTenant = typeof req.query.tenant_id === 'string' ? req.query.tenant_id.trim() : 'global';
+        const effectiveTenant =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : requestedTenant || 'global';
+        const items = await listTenantWebhooks(effectiveTenant);
+        return res.json({ items });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao listar webhooks do tenant.');
+      }
+    }
+  );
+
+  app.post(
+    '/api/superadmin/assistant/workflow-webhooks',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      const parsed = TenantWebhookCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Dados inválidos para criar webhook.',
+          issues: parsed.error.issues,
+        });
+      }
+      try {
+        const ctx = req.supportContext!;
+        const effectiveTenant =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : parsed.data.tenant_id;
+        const created = await createTenantWebhook(
+          { ...parsed.data, tenant_id: effectiveTenant },
+          ctx.caller,
+          getClientMeta(req)
+        );
+        return res.status(201).json(created);
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao criar webhook do tenant.');
+      }
+    }
+  );
+
+  app.patch(
+    '/api/superadmin/assistant/workflow-webhooks/:webhookId',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      const parsed = TenantWebhookUpdateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
+      }
+      try {
+        const ctx = req.supportContext!;
+        const tenantScope =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : undefined;
+        const item = await updateTenantWebhook(
+          req.params.webhookId,
+          tenantScope,
+          parsed.data,
+          ctx.caller,
+          getClientMeta(req)
+        );
+        if (!item) return res.status(404).json({ error: 'Webhook não encontrado.' });
+        return res.json({ item });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao actualizar webhook.');
+      }
+    }
+  );
+
+  app.delete(
+    '/api/superadmin/assistant/workflow-webhooks/:webhookId',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const ctx = req.supportContext!;
+        const tenantScope =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : undefined;
+        const deleted = await deleteTenantWebhook(req.params.webhookId, tenantScope, ctx.caller, getClientMeta(req));
+        if (!deleted) return res.status(404).json({ error: 'Webhook não encontrado.' });
+        return res.json({ deleted: true });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao eliminar webhook.');
+      }
+    }
+  );
+
+  app.get(
+    '/api/superadmin/assistant/workflow-plugins',
+    requireSupportPermission('visualizar'),
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const ctx = req.supportContext!;
+        const requestedTenant = typeof req.query.tenant_id === 'string' ? req.query.tenant_id.trim() : 'global';
+        const effectiveTenant =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : requestedTenant || 'global';
+        const items = await listTenantPlugins(effectiveTenant);
+        return res.json({ items });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao listar plugins do tenant.');
+      }
+    }
+  );
+
+  app.post(
+    '/api/superadmin/assistant/workflow-plugins',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      const parsed = TenantPluginCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Dados inválidos para registar plugin.',
+          issues: parsed.error.issues,
+        });
+      }
+      try {
+        const ctx = req.supportContext!;
+        const effectiveTenant =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : parsed.data.tenant_id;
+        const item = await createTenantPlugin(
+          { ...parsed.data, tenant_id: effectiveTenant },
+          ctx.caller,
+          getClientMeta(req)
+        );
+        return res.status(201).json({ item });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao registar plugin.');
+      }
+    }
+  );
+
+  app.patch(
+    '/api/superadmin/assistant/workflow-plugins/:pluginId',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      const parsed = TenantPluginUpdateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
+      }
+      try {
+        const ctx = req.supportContext!;
+        const tenantScope =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : undefined;
+        const item = await updateTenantPlugin(
+          req.params.pluginId,
+          tenantScope,
+          parsed.data,
+          ctx.caller,
+          getClientMeta(req)
+        );
+        if (!item) return res.status(404).json({ error: 'Plugin não encontrado.' });
+        return res.json({ item });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao actualizar plugin.');
+      }
+    }
+  );
+
+  app.delete(
+    '/api/superadmin/assistant/workflow-plugins/:pluginId',
+    requireSupportPermission('configurar_ia'),
+    enforceCsrfForSessionCookie,
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const ctx = req.supportContext!;
+        const tenantScope =
+          !ctx.isSuperAdmin && ctx.agent?.tenant_id && ctx.agent.tenant_id !== 'global'
+            ? ctx.agent.tenant_id
+            : undefined;
+        const deleted = await deleteTenantPlugin(req.params.pluginId, tenantScope, ctx.caller, getClientMeta(req));
+        if (!deleted) return res.status(404).json({ error: 'Plugin não encontrado.' });
+        return res.json({ deleted: true });
+      } catch (err: any) {
+        return handleAiRouteError(err, res, 'Erro ao remover plugin.');
+      }
+    }
+  );
+
   app.post(
     '/api/superadmin/assistant/tickets/:ticketId/ai-respond',
     requireSupportPermission('responder'),
@@ -270,4 +657,27 @@ export function registerSupportAiRoutes(app: Express): void {
       return handleAiRouteError(err, res, 'Erro ao processar callback do n8n.');
     }
   });
+  app.post(
+    '/api/webhooks/n8n/tenant/:tenantId/:webhookId',
+    writeLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      const rawBody = (req as any).rawBody instanceof Buffer ? (req as any).rawBody : JSON.stringify(req.body || {});
+      const check = await verifyTenantWebhookInboundRequest({
+        tenantId: req.params.tenantId,
+        webhookId: req.params.webhookId,
+        rawBody,
+        signatureHeader: typeof req.headers['x-sge-signature'] === 'string' ? req.headers['x-sge-signature'] : undefined,
+        secretHeader: typeof req.headers['x-n8n-secret'] === 'string' ? req.headers['x-n8n-secret'] : undefined,
+      });
+      if (!check.ok) {
+        return res.status(check.status).json({ error: check.error });
+      }
+      return res.status(200).json({
+        received: true,
+        tenant_id: req.params.tenantId,
+        webhook_id: req.params.webhookId,
+        received_at: new Date().toISOString(),
+      });
+    }
+  );
 }

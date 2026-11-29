@@ -17,7 +17,7 @@ import { auth } from '../../lib/firebase';
 import { getCookie } from '../../lib/cookies';
 import { sanitizeHtml } from '../../lib/sanitize';
 import { useInstitutionFeatures } from '../../config/institutionTypes';
-import type { FaqArticle, FaqCategory, TipoInstituicao } from '../../types';
+import type { FaqArticle, FaqCategory, FaqTipo, TipoInstituicao } from '../../types';
 
 interface PublicFaqViewProps {
   tipoInstituicao?: TipoInstituicao;
@@ -44,6 +44,7 @@ export const PublicFaqView: React.FC<PublicFaqViewProps> = ({ tipoInstituicao, o
   const [categories, setCategories] = useState<FaqCategory[]>([]);
   const [articles, setArticles] = useState<FaqArticle[]>([]);
   const [selectedCategory, setSelectedCategory] = useState('todas');
+  const [selectedType, setSelectedType] = useState<'todos' | FaqTipo>('todos');
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -69,8 +70,9 @@ export const PublicFaqView: React.FC<PublicFaqViewProps> = ({ tipoInstituicao, o
       const headers = await buildPortalHeaders();
       const params = new URLSearchParams();
       params.set('page', String(page));
-      params.set('pageSize', '10');
+      params.set('pageSize', '12');
       if (selectedCategory !== 'todas') params.set('categoria_id', selectedCategory);
+      if (selectedType !== 'todos') params.set('tipo', selectedType);
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
 
       const res = await fetch(`/api/faq/public?${params.toString()}`, { headers, credentials: 'include' });
@@ -82,11 +84,11 @@ export const PublicFaqView: React.FC<PublicFaqViewProps> = ({ tipoInstituicao, o
     } finally {
       setLoading(false);
     }
-  }, [page, searchQuery, selectedCategory]);
+  }, [page, searchQuery, selectedCategory, selectedType]);
 
   useEffect(() => {
     setPage(1);
-  }, [selectedCategory, searchQuery]);
+  }, [selectedCategory, selectedType, searchQuery]);
 
   useEffect(() => {
     void loadCategories();
@@ -145,33 +147,63 @@ export const PublicFaqView: React.FC<PublicFaqViewProps> = ({ tipoInstituicao, o
         </div>
       </div>
 
-      {/* Category tabs */}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setSelectedCategory('todas')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-            selectedCategory === 'todas'
-              ? 'bg-indigo-600 text-white border-indigo-600'
-              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-          }`}
-        >
-          {t('faq.all_categories')}
-        </button>
-        {categories.map((cat) => (
+      {/* Content type filter & Category tabs */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 gap-1">
+            {(
+              [
+                { id: 'todos', label: 'Todos os Conteúdos' },
+                { id: 'faq', label: t('faq.type_faq') },
+                { id: 'artigo_tutorial', label: t('faq.type_artigo_tutorial') },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSelectedType(opt.id)}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  selectedType === opt.id
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {total} {total === 1 ? 'resultado disponível' : 'resultados disponíveis'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            key={cat.id}
             type="button"
-            onClick={() => setSelectedCategory(cat.id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer tabular-nums ${
-              selectedCategory === cat.id
+            onClick={() => setSelectedCategory('todas')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+              selectedCategory === 'todas'
                 ? 'bg-indigo-600 text-white border-indigo-600'
                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
-            {cat.nome} ({cat.artigos_count ?? 0})
+            {t('faq.all_categories')}
           </button>
-        ))}
+          {categories.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setSelectedCategory(cat.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer tabular-nums ${
+                selectedCategory === cat.id
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {cat.nome} ({cat.artigos_count ?? 0})
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">

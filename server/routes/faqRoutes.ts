@@ -37,6 +37,7 @@ import {
   updateFaqCategory,
   uploadFaqAttachment,
 } from '../services/faqService';
+import { seedTenantFaqCatalog } from '../services/faqSeedService';
 import type { FaqEstado, FaqTipo, FaqVisibilidade } from '../../src/types';
 
 function enforceCsrfForSessionCookie(req: Request, res: Response, next: NextFunction): any {
@@ -76,6 +77,25 @@ export function registerFaqRoutes(app: Express): void {
         return res.json(overview);
       } catch (err: any) {
         return res.status(500).json({ error: err.message || 'Erro ao carregar visão geral das FAQ.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/superadmin/faq/seed-tenant-catalog',
+    faqWriteLimiter,
+    requireSupportPermission('gerir_faq'),
+    enforceCsrfForSessionCookie,
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const overwriteExisting = Boolean(req.body?.overwriteExisting);
+        const result = await seedTenantFaqCatalog({
+          overwriteExisting,
+          actor: req.user!,
+        });
+        return res.json({ success: true, ...result });
+      } catch (err: any) {
+        return res.status(500).json({ error: err.message || 'Erro ao sincronizar base de conhecimento dos módulos.' });
       }
     }
   );

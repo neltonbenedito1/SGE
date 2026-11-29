@@ -114,6 +114,7 @@ async function saveIdempotentResult(scope: string, key: string | undefined, resu
 async function createSupportNotification(params: {
   tenantId: string;
   destinatarioId: string;
+  destinatarioEmail?: string;
   destinatarioRole?: string;
   titulo: string;
   mensagem: string;
@@ -127,6 +128,7 @@ async function createSupportNotification(params: {
     await db.collection(NOTIFICATIONS_COL).add({
       tenant_id: params.tenantId || 'global',
       destinatario_id: params.destinatarioId,
+      destinatario_email: params.destinatarioEmail || '',
       destinatario_role: params.destinatarioRole || 'all',
       titulo: params.titulo,
       mensagem: params.mensagem,
@@ -693,6 +695,20 @@ export async function createSupportTicket(
     });
   }
 
+  if (responsavelId && solicitanteId && (responsavelTipo === 'humano' || solicitanteId !== actor.uid)) {
+    await createSupportNotification({
+      tenantId: targetTenant,
+      destinatarioId: solicitanteId,
+      destinatarioEmail: solicitanteEmail,
+      destinatarioRole: actor.role || 'user',
+      titulo: `Solicitação encaminhada (${codigo})`,
+      mensagem: `A sua solicitação "${ticketDoc.assunto}" foi encaminhada para a área ${dept.nome} e atribuída a ${responsavelNome}.`,
+      tipo: 'info',
+      ticketId: ticketRef.id,
+      linkTab: 'support_portal',
+    });
+  }
+
   let finalTicket = enrichTicketLiveMetrics(ticketDoc, ticketRef.id);
   if (!responsavelId) {
     const { autoDistributeNewTicketSafe } = await import('./supportDistributionService');
@@ -1161,6 +1177,7 @@ export async function addSupportTicketMessage(params: {
       await createSupportNotification({
         tenantId: current.tenant_id,
         destinatarioId: current.solicitante_id,
+        destinatarioEmail: current.solicitante_email,
         destinatarioRole: current.solicitante_role,
         titulo: `Nova resposta no pedido ${current.codigo}`,
         mensagem: `${senderName} respondeu ao pedido "${current.assunto}".`,
@@ -1191,12 +1208,41 @@ export async function addSupportTicketMessage(params: {
     }
   }
 
+  // Automatic immediate AI pickup/continuation on portal user reply
+  let refreshedTicket = updatedTicket;
+  if (!isSupportActor && finalMsgType === 'mensagem' && updatedTicket.estado !== 'resolvido') {
+    if (updatedTicket.responsavel_tipo === 'ia' || !updatedTicket.responsavel_id) {
+      try {
+        const { resolveDefaultAiAgentForTicket, runSupportAiForTicket } = await import('./supportAiService');
+        const isAiAssigned = updatedTicket.responsavel_tipo === 'ia';
+        const candidateAi = await resolveDefaultAiAgentForTicket(
+          updatedTicket,
+          isAiAssigned && updatedTicket.responsavel_id ? updatedTicket.responsavel_id : undefined,
+          !isAiAssigned
+        );
+        if (candidateAi) {
+          const aiResult = await runSupportAiForTicket({
+            ticketId: updatedTicket.id,
+            agentId: candidateAi.agent.id,
+            actor: params.caller,
+            autoEscalateOnError: true,
+          });
+          if (aiResult?.ticket) {
+            refreshedTicket = aiResult.ticket;
+          }
+        }
+      } catch (aiErr: any) {
+        console.warn('[SupportTickets] Falha não bloqueante no atendimento automático por IA após mensagem:', aiErr?.message);
+      }
+    }
+  }
+
   await saveIdempotentResult(`sup_msg_${params.ticketId}`, params.idempotencyKey, {
-    ticket: updatedTicket,
+    ticket: refreshedTicket,
     message,
   });
 
-  return { ticket: updatedTicket, message, idempotent: false };
+  return { ticket: refreshedTicket, message, idempotent: false };
 }
 
 // ============================================================================
@@ -1360,6 +1406,22 @@ export async function transferSupportTicket(params: {
     });
   }
 
+  if (current.solicitante_id && current.solicitante_id !== params.ctx.caller.uid) {
+    await createSupportNotification({
+      tenantId: current.tenant_id,
+      destinatarioId: current.solicitante_id,
+      destinatarioEmail: current.solicitante_email,
+      destinatarioRole: current.solicitante_role,
+      titulo: `Solicitação encaminhada (${current.codigo})`,
+      mensagem: nextAgentName
+        ? `A sua solicitação "${current.assunto}" foi encaminhada para a área ${targetDeptNome} e atribuída a ${nextAgentName}.`
+        : `A sua solicitação "${current.assunto}" foi encaminhada para a área ${targetDeptNome}.`,
+      tipo: 'info',
+      ticketId: current.id,
+      linkTab: 'support_portal',
+    });
+  }
+
   const updatedSnap = await ticketRef.get();
   return {
     ticket: enrichTicketLiveMetrics(updatedSnap.data() || {}, ticketRef.id),
@@ -1486,6 +1548,7 @@ export async function updateSupportTicketStatus(params: {
     await createSupportNotification({
       tenantId: current.tenant_id,
       destinatarioId: current.solicitante_id,
+      destinatarioEmail: current.solicitante_email,
       destinatarioRole: current.solicitante_role,
       titulo:
         params.estado === 'resolvido'

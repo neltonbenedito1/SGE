@@ -133,7 +133,8 @@ export default function App() {
   const initialSession = getUserSessionCookie();
   const getInitialView = (): 'landing' | 'superadmin' | 'tenant' | 'brandbook' => {
     if (initialSession) {
-      return initialSession.tipo === 'super_admin' || initialSession.tipo === 'suporte' ? 'superadmin' : 'tenant';
+      if (initialSession.tipo === 'super_admin' || initialSession.tipo === 'suporte') return 'superadmin';
+      return 'tenant';
     }
     const saved = getCurrentView();
     if (saved === 'brandbook' || saved === 'landing' || saved === 'superadmin' || saved === 'tenant') {

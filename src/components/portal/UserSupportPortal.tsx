@@ -335,10 +335,20 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Falha ao enviar solicitação.');
       setIsNewOpen(false);
-      notify('Solicitação aberta com sucesso.', 'sucesso');
+      const createdTicket = data.ticket as SupportTicket | undefined;
+      let feedbackMsg = 'Solicitação aberta com sucesso.';
+      if (createdTicket?.responsavel_tipo === 'ia') {
+        feedbackMsg = `${createdTicket.responsavel_nome || 'Agente de IA'} analisou e respondeu à sua solicitação.`;
+      } else if (createdTicket?.responsavel_nome) {
+        feedbackMsg = `Solicitação encaminhada para ${createdTicket.departamento_nome || 'a área responsável'} e atribuída a ${createdTicket.responsavel_nome}.`;
+      } else if (createdTicket?.departamento_nome) {
+        feedbackMsg = `Solicitação encaminhada para a área ${createdTicket.departamento_nome}.`;
+      }
+      notify(feedbackMsg, 'sucesso');
       await loadTickets(false);
-      if (data.ticket?.id) {
-        setSelectedId(data.ticket.id);
+      if (createdTicket?.id) {
+        setSelectedId(createdTicket.id);
+        void loadDetail(createdTicket.id, false);
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'Erro ao abrir solicitação.');

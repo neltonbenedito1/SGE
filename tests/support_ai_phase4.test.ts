@@ -461,15 +461,18 @@ describe('Fase 4: Agentes de IA, Grounding FAQ, Anti-SSRF, Auto-Escalonamento e 
       superActor
     );
 
-    // A) Resposta confiante (0.92 >= 0.75)
-    mockGenerateContent.mockResolvedValueOnce({
+    // A) Resposta confiante (0.92 >= 0.75) — 1a chamada na triagem automática de abertura, 2a na execução explícita
+    const confidentPayload = {
       text: JSON.stringify({
         resposta: 'Pode gerar a sua declaração de matrícula na secção Documentos do portal.',
         confianca: 0.92,
         escalonar_humano: false,
         artigos_referenciados: ['Emissão de Declaração de Matrícula'],
       }),
-    });
+    };
+    mockGenerateContent
+      .mockResolvedValueOnce(confidentPayload)
+      .mockResolvedValueOnce(confidentPayload);
 
     const { ticket: t1 } = await ticketMod.createSupportTicket(
       {
@@ -664,5 +667,262 @@ describe('Fase 4: Agentes de IA, Grounding FAQ, Anti-SSRF, Auto-Escalonamento e 
     const second = await aiMod.handleN8nInboundReply(payloadObj);
     expect(first?.escalonado).toBe(false);
     expect(first?.message.id).toBe(second?.message.id); // Idempotency prevents duplicate message
+  });
+
+  it('armazena API key por agente cifrada em repouso (sem expor ao cliente) e encaminha modelos multi-fornecedor (GPT-5 / Kimi K3)', async () => {
+    const { department: dept } = await teamMod.createSupportDepartment(
+      { tenant_id: 'global', nome: 'Suporte Multi-LLM', padrao: true },
+      superActor
+    );
+    const { category } = await faqMod.createFaqCategory({ tenant_id: 'global', nome: 'Geral' }, superActor);
+    await faqMod.createFaqArticle(
+      {
+        tenant_id: 'global',
+        tipo: 'faq',
+        titulo: 'Calendário de exames finais',
+        resposta_html: '<p>Os exames decorrem de 10 a 24 de Novembro.</p>',
+        categoria_id: category.id,
+        palavras_chave: ['exame', 'calendario'],
+        anexos: [],
+        estado: 'publicado',
+        prioridade: 90,
+        visibilidade: 'todos',
+        utilizavel_ia: true,
+      },
+      superActor
+    );
+
+    const secretKey = 'sk-proj-supersecret-openai-9988';
+    const { item } = await aiMod.createSupportAiAgent(
+      {
+        tenant_id: 'global',
+        nome: 'Agente ChatGPT GPT-5',
+        departamento_id: dept.id,
+        estado: 'activo',
+        limite_simultaneo: 50,
+        modelo: 'gpt-5',
+        api_key: secretKey,
+        modo_execucao: 'gemini_direct',
+        prompt_sistema: 'Responda com precisão utilizando a FAQ.',
+        personalidade: 'Técnico e claro',
+        idioma_padrao: 'pt',
+        limiar_confianca: 0.7,
+        usar_apenas_faq_autorizada: true,
+        max_turnos_ia: 4,
+        auto_responder_tickets: false,
+        palavras_chave_escalonamento: [],
+      },
+      superActor
+    );
+
+    expect(item.config.provedor).toBe('openai');
+    expect(item.config.api_key_configurada).toBe(true);
+    expect(item.config.api_key_hint).toBe('sk-p...9988');
+    expect(JSON.stringify(item)).not.toContain(secretKey);
+
+    const secretDoc = store.get('ai_agent_secrets')?.get(item.agent.id);
+    expect(secretDoc?.encrypted_key).toMatch(/^enc:gcm:/);
+    expect(mockRecordAuditLog).toHaveBeenCalled();
+    expect(JSON.stringify(mockRecordAuditLog.mock.calls)).not.toContain(secretKey);
+
+    const prevFetch = global.fetch;
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  resposta: 'Os exames decorrem de 10 a 24 de Novembro conforme calendário oficial.',
+                  confianca: 0.94,
+                  escalonar_humano: false,
+                  artigos_referenciados: ['Calendário de exames finais'],
+                }),
+              },
+            },
+          ],
+        }),
+    });
+    global.fetch = fetchMock as any;
+
+    try {
+      const sb = await aiMod.testSupportAiSandbox(item.agent.id, {
+        assunto: 'Datas de exames',
+        mensagem: 'Quando são os exames finais?',
+        tenant_id: 'tenant_a',
+        role: 'estudante',
+      });
+      expect(sb?.resposta).toContain('10 a 24 de Novembro');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [calledUrl, init] = fetchMock.mock.calls[0];
+      expect(calledUrl).toBe('https://api.openai.com/v1/chat/completions');
+      expect((init as any).headers.Authorization).toBe(`Bearer ${secretKey}`);
+    } finally {
+      global.fetch = prevFetch;
+    }
+  });
+
+  it('permite criar agente n8n sem URL obrigatória, exige configuração antes de activar e executa fluxo visual completo', async () => {
+    const { department: dept } = await teamMod.createSupportDepartment(
+      { tenant_id: 'global', nome: 'Automação SGE', padrao: true },
+      superActor
+    );
+    const { category } = await faqMod.createFaqCategory({ tenant_id: 'global', nome: 'Propinas' }, superActor);
+    await faqMod.createFaqArticle(
+      {
+        tenant_id: 'global',
+        tipo: 'faq',
+        titulo: 'Emissão de Declaração Escolar',
+        resposta_html: '<p>Peça na secretaria digital em 24 horas úteis.</p>',
+        categoria_id: category.id,
+        palavras_chave: ['declaracao', 'secretaria'],
+        anexos: [],
+        estado: 'publicado',
+        prioridade: 85,
+        visibilidade: 'todos',
+        utilizavel_ia: true,
+      },
+      superActor
+    );
+
+    // 1. Criar agente n8n sem URL e sem fluxo -> deve criar como 'inactivo' sem erro 400
+    const { item: createdN8n } = await aiMod.createSupportAiAgent(
+      {
+        tenant_id: 'global',
+        nome: 'Orquestrador n8n SGE',
+        departamento_id: dept.id,
+        estado: 'activo',
+        limite_simultaneo: 100,
+        modelo: 'gemini-4-hydrogen',
+        modo_execucao: 'n8n_webhook',
+        prompt_sistema: 'Orquestre pedidos via fluxo n8n visual integrado.',
+        personalidade: 'Preciso e directo',
+        idioma_padrao: 'pt',
+        limiar_confianca: 0.7,
+        usar_apenas_faq_autorizada: true,
+        max_turnos_ia: 4,
+        auto_responder_tickets: true,
+        palavras_chave_escalonamento: [],
+        n8n_webhook_url: '',
+      },
+      superActor
+    );
+
+    expect(createdN8n.agent.estado).toBe('inactivo');
+    expect(createdN8n.config.n8n_webhook_url).toBe('');
+    expect(createdN8n.config.n8n_workflow_configurado).toBe(false);
+
+    // 2. Tentar activar antes de configurar fluxo ou URL deve falhar explicitamente
+    await expect(
+      aiMod.updateSupportAiAgent(createdN8n.agent.id, { estado: 'activo' }, superActor)
+    ).rejects.toMatchObject({ code: 'n8n_configuration_required' });
+
+    // 3. Configurar fluxo visual n8n via Estúdio e activar em seguida
+    mockGenerateContent.mockResolvedValue({
+      text: JSON.stringify({
+        resposta: 'Pode solicitar a declaração escolar através da secretaria digital no prazo de 24h úteis.',
+        confianca: 0.91,
+        escalonar_humano: false,
+        artigos_referenciados: ['Emissão de Declaração Escolar'],
+      }),
+    });
+
+    const workflow = {
+      version: 1,
+      name: 'Fluxo Atendimento Declarações',
+      active: true,
+      triggerMode: 'ticket' as const,
+      nodes: [
+        {
+          id: 'n1',
+          type: 'ticket_trigger' as const,
+          name: 'Ticket Trigger',
+          position: { x: 40, y: 120 },
+          parameters: {},
+        },
+        {
+          id: 'n2',
+          type: 'if_condition' as const,
+          name: 'Reclamação Crítica?',
+          position: { x: 260, y: 120 },
+          parameters: { leftValue: '{{$json.mensagem}}', operator: 'contains', rightValue: 'advogado' },
+        },
+        {
+          id: 'n3',
+          type: 'escalate_human' as const,
+          name: 'Escalar Jurídico',
+          position: { x: 500, y: 40 },
+          parameters: { motivo: 'Menção jurídica detectada.', mensagem_cliente: 'Encaminhado para equipa humana.' },
+        },
+        {
+          id: 'n4',
+          type: 'faq_search' as const,
+          name: 'Consultar FAQ',
+          position: { x: 500, y: 200 },
+          parameters: { query: '{{$json.assunto}} {{$json.mensagem}}', limit: 3 },
+        },
+        {
+          id: 'n5',
+          type: 'code_js' as const,
+          name: 'Enriquecer Contexto',
+          position: { x: 740, y: 200 },
+          parameters: { jsCode: 'return { ...$json, canal_validado: true };' },
+        },
+        {
+          id: 'n6',
+          type: 'ai_agent' as const,
+          name: 'Gerar Resposta IA',
+          position: { x: 960, y: 200 },
+          parameters: {},
+        },
+        {
+          id: 'n7',
+          type: 'respond_user' as const,
+          name: 'Responder Utilizador',
+          position: { x: 1180, y: 200 },
+          parameters: { responseTemplate: '{{$json.resposta}}' },
+        },
+      ],
+      connections: [
+        { id: 'c1', sourceNodeId: 'n1', sourceOutput: 'main', targetNodeId: 'n2', targetInput: 'main' },
+        { id: 'c2', sourceNodeId: 'n2', sourceOutput: 'true', targetNodeId: 'n3', targetInput: 'main' },
+        { id: 'c3', sourceNodeId: 'n2', sourceOutput: 'false', targetNodeId: 'n4', targetInput: 'main' },
+        { id: 'c4', sourceNodeId: 'n4', sourceOutput: 'main', targetNodeId: 'n5', targetInput: 'main' },
+        { id: 'c5', sourceNodeId: 'n5', sourceOutput: 'main', targetNodeId: 'n6', targetInput: 'main' },
+        { id: 'c6', sourceNodeId: 'n6', sourceOutput: 'main', targetNodeId: 'n7', targetInput: 'main' },
+      ],
+    };
+
+    const saved = await aiMod.saveSupportAiWorkflow(
+      createdN8n.agent.id,
+      { n8n_workflow: workflow, activate: true },
+      superActor
+    );
+    expect(saved?.agent.estado).toBe('activo');
+    expect(saved?.config.n8n_workflow_configurado).toBe(true);
+
+    // 4. Executar fluxo visual completo no ramo false -> faq -> code_js -> ai -> respond_user
+    const exec = await aiMod.executeSupportAiWorkflowSandbox(createdN8n.agent.id, {
+      assunto: 'Declaração escolar',
+      mensagem: 'Como pedir uma declaração de frequência?',
+      tenant_id: 'tenant_a',
+      role: 'estudante',
+    });
+    expect(exec?.status).toBe('success');
+    expect(exec?.traces.map((t) => t.nodeId)).toEqual(['n1', 'n2', 'n4', 'n5', 'n6', 'n7']);
+    expect(exec?.finalReply?.escalonar_humano).toBe(false);
+    expect(exec?.finalReply?.resposta).toContain('secretaria digital');
+
+    // 5. Executar via sandbox do agente (deve usar o fluxo visual sem exigir n8n_webhook_url)
+    const sbWorkflow = await aiMod.testSupportAiSandbox(createdN8n.agent.id, {
+      assunto: 'Declaração',
+      mensagem: 'Quero uma declaração escolar.',
+      tenant_id: 'tenant_a',
+      role: 'estudante',
+    });
+    expect(sbWorkflow?.modo_usado).toBe('n8n_webhook');
+    expect(sbWorkflow?.workflow_traces?.length).toBe(6);
   });
 });

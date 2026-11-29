@@ -580,24 +580,24 @@ aside button {
      1. CARDS & DIVS: PRETA BLUR LIQUID GLASS
      Substitui classes claras e opacas por preta translúcida com blur
      ------------------------------------------------------------------------ */
-  div.bg-white:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *),
-  div.bg-slate-50:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *),
-  div.bg-slate-100:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *),
-  div.bg-slate-200:not(.sge-map-container):not(.sge-map-container *),
-  div.bg-gray-50:not(.sge-map-container):not(.sge-map-container *),
-  div.bg-gray-100:not(.sge-map-container):not(.sge-map-container *),
-  div.bg-slate-900:not(#tenant_client_portal):not(#super_admin_portal):not(aside):not(aside *):not(.sge-map-container):not(.sge-map-container *),
-  div.bg-slate-850:not(.sge-map-container):not(.sge-map-container *),
-  div.bg-slate-800:not(aside *):not(.sge-map-container):not(.sge-map-container *),
-  div.bg-slate-950:not(aside *):not(.sge-map-container):not(.sge-map-container *),
-  div[class*="bg-white/"]:not(.pointer-events-none):not([class*="w-1"]):not(.sge-map-container):not(.sge-map-container *),
-  div[class*="bg-slate-900/"]:not(aside *):not(.sge-map-container):not(.sge-map-container *),
-  div[class*="bg-slate-950/"]:not(aside *):not(.sge-map-container):not(.sge-map-container *),
-  section[class*="bg-white"],
-  section[class*="bg-slate-900"],
-  section[class*="bg-slate-950"],
-  article[class*="bg-white"],
-  article[class*="bg-slate-900"] {
+  div.bg-white:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-slate-50:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-slate-100:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-slate-200:not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-gray-50:not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-gray-100:not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-slate-900:not(#tenant_client_portal):not(#super_admin_portal):not(aside):not(aside *):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-slate-850:not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-slate-800:not(aside *):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-slate-950:not(aside *):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div[class*="bg-white/"]:not(.pointer-events-none):not([class*="w-1"]):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div[class*="bg-slate-900/"]:not(aside *):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div[class*="bg-slate-950/"]:not(aside *):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  section[class*="bg-white"]:not(.n8n-studio-root):not(.n8n-studio-root *),
+  section[class*="bg-slate-900"]:not(.n8n-studio-root):not(.n8n-studio-root *),
+  section[class*="bg-slate-950"]:not(.n8n-studio-root):not(.n8n-studio-root *),
+  article[class*="bg-white"]:not(.n8n-studio-root):not(.n8n-studio-root *),
+  article[class*="bg-slate-900"]:not(.n8n-studio-root):not(.n8n-studio-root *) {
     background-color: rgba(10, 10, 14, 0.72) !important;
     backdrop-filter: blur(16px) saturate(180%) !important;
     -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
@@ -678,14 +678,14 @@ aside button {
      3. BOTÕES NO TEMA ESCURO
      ------------------------------------------------------------------------ */
   /* Botões Primários (Branco puro sobre preto com brilho) */
-  button.bg-blue-600,
-  button.bg-blue-700,
-  button.bg-indigo-600,
-  button.bg-indigo-700,
-  a[role="button"].bg-blue-600,
-  a[role="button"].bg-indigo-600,
-  button[data-variant="primary"],
-  .btn-primary {
+  button.bg-blue-600:not(.n8n-studio-root *),
+  button.bg-blue-700:not(.n8n-studio-root *),
+  button.bg-indigo-600:not(.n8n-studio-root *),
+  button.bg-indigo-700:not(.n8n-studio-root *),
+  a[role="button"].bg-blue-600:not(.n8n-studio-root *),
+  a[role="button"].bg-indigo-600:not(.n8n-studio-root *),
+  button[data-variant="primary"]:not(.n8n-studio-root *),
+  .btn-primary:not(.n8n-studio-root *) {
     background-color: #ffffff !important;
     color: #000000 !important;
     border-color: rgba(255, 255, 255, 0.25) !important;
@@ -694,41 +694,41 @@ aside button {
     transition: transform var(--transition), box-shadow var(--transition), background-color var(--transition) !important;
   }
 
-  button.bg-blue-600:hover,
-  button.bg-blue-700:hover,
-  button.bg-indigo-600:hover,
-  button.bg-indigo-700:hover,
-  a[role="button"].bg-blue-600:hover,
-  a[role="button"].bg-indigo-600:hover,
-  button[data-variant="primary"]:hover,
-  .btn-primary:hover {
+  button.bg-blue-600:not(.n8n-studio-root *):hover,
+  button.bg-blue-700:not(.n8n-studio-root *):hover,
+  button.bg-indigo-600:not(.n8n-studio-root *):hover,
+  button.bg-indigo-700:not(.n8n-studio-root *):hover,
+  a[role="button"].bg-blue-600:not(.n8n-studio-root *):hover,
+  a[role="button"].bg-indigo-600:not(.n8n-studio-root *):hover,
+  button[data-variant="primary"]:not(.n8n-studio-root *):hover,
+  .btn-primary:not(.n8n-studio-root *):hover {
     background-color: #f1f1f5 !important;
     box-shadow: 0 0 28px rgba(255, 255, 255, 0.38) !important;
     transform: translateY(-1px) !important;
     color: #000000 !important;
   }
 
-  button.bg-blue-600 svg,
-  button.bg-blue-700 svg,
-  button.bg-indigo-600 svg,
-  button.bg-indigo-700 svg,
-  a[role="button"].bg-blue-600 svg,
-  a[role="button"].bg-indigo-600 svg {
+  button.bg-blue-600:not(.n8n-studio-root *) svg,
+  button.bg-blue-700:not(.n8n-studio-root *) svg,
+  button.bg-indigo-600:not(.n8n-studio-root *) svg,
+  button.bg-indigo-700:not(.n8n-studio-root *) svg,
+  a[role="button"].bg-blue-600:not(.n8n-studio-root *) svg,
+  a[role="button"].bg-indigo-600:not(.n8n-studio-root *) svg {
     color: #000000 !important;
     stroke: #000000 !important;
   }
 
   /* Botões Secundários / Ghost (Liquid Glass Preto) */
-  button.bg-white,
-  button.bg-slate-50,
-  button.bg-slate-100,
-  button.bg-slate-800,
-  button[class*="border-slate-200"],
-  button[class*="border-slate-300"],
-  button[class*="border-slate-700"],
-  button[class*="border-slate-800"]:not(.bg-indigo-600):not(.bg-blue-600):not(.bg-emerald-600):not(.bg-red-600),
-  button.btn-secondary,
-  button.btn-ghost {
+  button.bg-white:not(.n8n-studio-root *),
+  button.bg-slate-50:not(.n8n-studio-root *),
+  button.bg-slate-100:not(.n8n-studio-root *),
+  button.bg-slate-800:not(.n8n-studio-root *),
+  button[class*="border-slate-200"]:not(.n8n-studio-root *),
+  button[class*="border-slate-300"]:not(.n8n-studio-root *),
+  button[class*="border-slate-700"]:not(.n8n-studio-root *),
+  button[class*="border-slate-800"]:not(.bg-indigo-600):not(.bg-blue-600):not(.bg-emerald-600):not(.bg-red-600):not(.n8n-studio-root *),
+  button.btn-secondary:not(.n8n-studio-root *),
+  button.btn-ghost:not(.n8n-studio-root *) {
     background-color: rgba(255, 255, 255, 0.06) !important;
     backdrop-filter: blur(12px) !important;
     -webkit-backdrop-filter: blur(12px) !important;
@@ -738,23 +738,23 @@ aside button {
     transition: background-color var(--transition), border-color var(--transition), box-shadow var(--transition) !important;
   }
 
-  button.bg-white:hover,
-  button.bg-slate-50:hover,
-  button.bg-slate-100:hover,
-  button.bg-slate-800:hover,
-  button[class*="border-slate-200"]:hover,
-  button[class*="border-slate-300"]:hover,
-  button.btn-secondary:hover,
-  button.btn-ghost:hover {
+  button.bg-white:not(.n8n-studio-root *):hover,
+  button.bg-slate-50:not(.n8n-studio-root *):hover,
+  button.bg-slate-100:not(.n8n-studio-root *):hover,
+  button.bg-slate-800:not(.n8n-studio-root *):hover,
+  button[class*="border-slate-200"]:not(.n8n-studio-root *):hover,
+  button[class*="border-slate-300"]:not(.n8n-studio-root *):hover,
+  button.btn-secondary:not(.n8n-studio-root *):hover,
+  button.btn-ghost:not(.n8n-studio-root *):hover {
     background-color: rgba(255, 255, 255, 0.12) !important;
     border-color: rgba(255, 255, 255, 0.30) !important;
     color: #ffffff !important;
     box-shadow: 0 0 16px rgba(255, 255, 255, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
   }
 
-  button.bg-white svg,
-  button.bg-slate-800 svg,
-  button[class*="border-slate-200"] svg {
+  button.bg-white:not(.n8n-studio-root *) svg,
+  button.bg-slate-800:not(.n8n-studio-root *) svg,
+  button[class*="border-slate-200"]:not(.n8n-studio-root *) svg {
     color: #ffffff !important;
     stroke: #ffffff !important;
   }
@@ -853,12 +853,12 @@ aside button {
   /* ------------------------------------------------------------------------
      6. DROPDOWNS & MENUS FLUTUANTES NO TEMA ESCURO
      ------------------------------------------------------------------------ */
-  div.absolute.right-0,
-  div.absolute[class*="w-"],
-  ul[role="menu"],
-  div[role="menu"],
-  div[class*="shadow-xl"][class*="absolute"],
-  div[class*="shadow-2xl"][class*="absolute"] {
+  div.absolute.right-0:not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.absolute[class*="w-"]:not(.n8n-studio-root):not(.n8n-studio-root *),
+  ul[role="menu"]:not(.n8n-studio-root *),
+  div[role="menu"]:not(.n8n-studio-root *),
+  div[class*="shadow-xl"][class*="absolute"]:not(.n8n-studio-root *),
+  div[class*="shadow-2xl"][class*="absolute"]:not(.n8n-studio-root *) {
     background-color: rgba(10, 10, 14, 0.92) !important;
     backdrop-filter: blur(20px) saturate(180%) !important;
     -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
@@ -903,9 +903,9 @@ aside button {
   /* ------------------------------------------------------------------------
      8. FORMULÁRIOS & CAMPOS DE ENTRADA NO TEMA ESCURO
      ------------------------------------------------------------------------ */
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"]),
-  select,
-  textarea {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"]):not(.n8n-studio-root *),
+  select:not(.n8n-studio-root *),
+  textarea:not(.n8n-studio-root *) {
     background-color: rgba(0, 0, 0, 0.65) !important;
     backdrop-filter: blur(12px) !important;
     -webkit-backdrop-filter: blur(12px) !important;
@@ -916,20 +916,20 @@ aside button {
     transition: border-color var(--transition), box-shadow var(--transition);
   }
 
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"])::placeholder,
-  textarea::placeholder {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"]):not(.n8n-studio-root *)::placeholder,
+  textarea:not(.n8n-studio-root *)::placeholder {
     color: rgba(255, 255, 255, 0.45) !important;
   }
 
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"]):focus,
-  select:focus,
-  textarea:focus {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"]):not(.n8n-studio-root *):focus,
+  select:not(.n8n-studio-root *):focus,
+  textarea:not(.n8n-studio-root *):focus {
     border-color: #ffffff !important;
     box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.18), inset 0 1px 2px rgba(0, 0, 0, 0.5) !important;
     outline: none !important;
   }
 
-  select option {
+  select:not(.n8n-studio-root *) option {
     background-color: #0c0c10 !important;
     color: #ffffff !important;
   }
@@ -1008,17 +1008,17 @@ aside button {
   /* ------------------------------------------------------------------------
      1. TODOS OS CARDS & DIVS: TRANSPARENTES BLUR LIQUID GLASS NO TEMA CLARO
      ------------------------------------------------------------------------ */
-  div.bg-white:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *),
-  div.bg-slate-50:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *),
-  div.bg-slate-100:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *),
-  div.bg-gray-50:not(.sge-map-container):not(.sge-map-container *),
-  div.bg-gray-100:not(.sge-map-container):not(.sge-map-container *),
-  div[class*="rounded-xl"]:not(aside *):not(button):not(input):not(.w-1):not(.pointer-events-none):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *),
-  div[class*="rounded-2xl"]:not(aside *):not(button):not(input):not(.w-1):not(.pointer-events-none):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *),
-  div[class*="rounded-3xl"]:not(aside *):not(button):not(input):not(.w-1):not(.pointer-events-none):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *),
-  section[class*="bg-white"],
-  article[class*="bg-white"],
-  div[class*="shadow-sm"][class*="border"]:not(aside *):not(button):not(input):not(.sge-map-container):not(.sge-map-container *) {
+  div.bg-white:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-slate-50:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-slate-100:not(#tenant_client_portal):not(#super_admin_portal):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-gray-50:not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div.bg-gray-100:not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div[class*="rounded-xl"]:not(aside *):not(button):not(input):not(.w-1):not(.pointer-events-none):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div[class*="rounded-2xl"]:not(aside *):not(button):not(input):not(.w-1):not(.pointer-events-none):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  div[class*="rounded-3xl"]:not(aside *):not(button):not(input):not(.w-1):not(.pointer-events-none):not(.sge-map-container):not(.sge-map-container *):not(.leaflet-container):not(.leaflet-container *):not(.n8n-studio-root):not(.n8n-studio-root *),
+  section[class*="bg-white"]:not(.n8n-studio-root):not(.n8n-studio-root *),
+  article[class*="bg-white"]:not(.n8n-studio-root):not(.n8n-studio-root *),
+  div[class*="shadow-sm"][class*="border"]:not(aside *):not(button):not(input):not(.sge-map-container):not(.sge-map-container *):not(.n8n-studio-root):not(.n8n-studio-root *) {
     background-color: rgba(255, 255, 255, 0.65) !important;
     backdrop-filter: blur(16px) saturate(180%) !important;
     -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
@@ -1147,19 +1147,19 @@ aside button {
      3. CABEÇALHOS ("BABECHALHOS") BLUR LIQUID GLASS NO TEMA CLARO
      ------------------------------------------------------------------------ */
   /* Cabeçalho mobile e barras superiores de fixação */
-  .flex.md\:hidden.items-center.justify-between.p-4.bg-slate-900,
-  div[class*="sticky top-0"],
-  header,
-  div.border-b.border-slate-200,
-  div.border-b.border-slate-800 {
+  .flex.md\:hidden.items-center.justify-between.p-4.bg-slate-900:not(.n8n-studio-root *),
+  div[class*="sticky top-0"]:not(.n8n-studio-root *),
+  header:not(.n8n-studio-root *),
+  div.border-b.border-slate-200:not(.n8n-studio-root *),
+  div.border-b.border-slate-800:not(.n8n-studio-root *) {
     background-color: rgba(255, 255, 255, 0.72) !important;
     backdrop-filter: blur(16px) saturate(180%) !important;
     -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
     border-bottom: 1px solid rgba(0, 0, 0, 0.08) !important;
     color: #000000 !important;
   }
-  .flex.md\:hidden.items-center.justify-between.p-4.bg-slate-900 svg,
-  header svg {
+  .flex.md\:hidden.items-center.justify-between.p-4.bg-slate-900:not(.n8n-studio-root *) svg,
+  header:not(.n8n-studio-root *) svg {
     color: #000000 !important;
     stroke: #000000 !important;
   }
@@ -1179,35 +1179,40 @@ aside button {
   }
 
   /* Cabeçalhos internos de seções e modais */
-  div[class*="border-b"]:not(aside *) {
+  div[class*="border-b"]:not(aside *):not(.n8n-studio-root *) {
     border-color: rgba(0, 0, 0, 0.08) !important;
   }
 
   /* ------------------------------------------------------------------------
      4. TEXTO PRETO DE ALTO CONTRASTE NO TEMA CLARO
      ------------------------------------------------------------------------ */
-  h1, h2, h3, h4, h5, h6 {
+  h1:not(.n8n-studio-root *),
+  h2:not(.n8n-studio-root *),
+  h3:not(.n8n-studio-root *),
+  h4:not(.n8n-studio-root *),
+  h5:not(.n8n-studio-root *),
+  h6:not(.n8n-studio-root *) {
     color: #000000 !important;
   }
 
-  .text-slate-900,
-  .text-slate-800,
-  .text-slate-700,
-  .text-gray-900,
-  .text-gray-800,
-  .text-gray-700 {
+  .text-slate-900:not(.n8n-studio-root *),
+  .text-slate-800:not(.n8n-studio-root *),
+  .text-slate-700:not(.n8n-studio-root *),
+  .text-gray-900:not(.n8n-studio-root *),
+  .text-gray-800:not(.n8n-studio-root *),
+  .text-gray-700:not(.n8n-studio-root *) {
     color: #000000 !important;
   }
 
-  .text-slate-600,
-  .text-slate-500,
-  .text-gray-600,
-  .text-gray-500 {
+  .text-slate-600:not(.n8n-studio-root *),
+  .text-slate-500:not(.n8n-studio-root *),
+  .text-gray-600:not(.n8n-studio-root *),
+  .text-gray-500:not(.n8n-studio-root *) {
     color: rgba(0, 0, 0, 0.75) !important;
   }
 
-  .text-slate-400,
-  .text-gray-400 {
+  .text-slate-400:not(.n8n-studio-root *),
+  .text-gray-400:not(.n8n-studio-root *) {
     color: rgba(0, 0, 0, 0.55) !important;
   }
 
@@ -1225,42 +1230,42 @@ aside button {
      5. BOTÕES NO TEMA CLARO
      ------------------------------------------------------------------------ */
   /* Botões Primários (Preto puro com texto branco) */
-  button.bg-blue-600,
-  button.bg-blue-700,
-  button.bg-indigo-600,
-  button.bg-indigo-700,
-  a[role="button"].bg-blue-600,
-  a[role="button"].bg-indigo-600,
-  button[data-variant="primary"],
-  .btn-primary {
+  button.bg-blue-600:not(.n8n-studio-root *),
+  button.bg-blue-700:not(.n8n-studio-root *),
+  button.bg-indigo-600:not(.n8n-studio-root *),
+  button.bg-indigo-700:not(.n8n-studio-root *),
+  a[role="button"].bg-blue-600:not(.n8n-studio-root *),
+  a[role="button"].bg-indigo-600:not(.n8n-studio-root *),
+  button[data-variant="primary"]:not(.n8n-studio-root *),
+  .btn-primary:not(.n8n-studio-root *) {
     background-color: #000000 !important;
     color: #ffffff !important;
     border-color: #000000 !important;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18) !important;
   }
-  button.bg-blue-600:hover,
-  button.bg-indigo-600:hover,
-  button.bg-blue-700:hover,
-  button.bg-indigo-700:hover {
+  button.bg-blue-600:not(.n8n-studio-root *):hover,
+  button.bg-indigo-600:not(.n8n-studio-root *):hover,
+  button.bg-blue-700:not(.n8n-studio-root *):hover,
+  button.bg-indigo-700:not(.n8n-studio-root *):hover {
     background-color: #1e1e24 !important;
     color: #ffffff !important;
     transform: translateY(-1px) !important;
   }
-  button.bg-blue-600 svg,
-  button.bg-indigo-600 svg {
+  button.bg-blue-600:not(.n8n-studio-root *) svg,
+  button.bg-indigo-600:not(.n8n-studio-root *) svg {
     color: #ffffff !important;
     stroke: #ffffff !important;
   }
 
   /* Botões Secundários no tema claro */
-  button.bg-white,
-  button.bg-slate-50,
-  button.bg-slate-100,
-  button.bg-slate-800,
-  button[class*="border-slate-200"],
-  button[class*="border-slate-300"],
-  button.btn-secondary,
-  button.btn-ghost {
+  button.bg-white:not(.n8n-studio-root *),
+  button.bg-slate-50:not(.n8n-studio-root *),
+  button.bg-slate-100:not(.n8n-studio-root *),
+  button.bg-slate-800:not(.n8n-studio-root *),
+  button[class*="border-slate-200"]:not(.n8n-studio-root *),
+  button[class*="border-slate-300"]:not(.n8n-studio-root *),
+  button.btn-secondary:not(.n8n-studio-root *),
+  button.btn-ghost:not(.n8n-studio-root *) {
     background-color: rgba(255, 255, 255, 0.70) !important;
     backdrop-filter: blur(10px) !important;
     -webkit-backdrop-filter: blur(10px) !important;
@@ -1268,16 +1273,16 @@ aside button {
     color: #000000 !important;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
   }
-  button.bg-white:hover,
-  button.bg-slate-50:hover,
-  button.bg-slate-100:hover,
-  button.bg-slate-800:hover {
+  button.bg-white:not(.n8n-studio-root *):hover,
+  button.bg-slate-50:not(.n8n-studio-root *):hover,
+  button.bg-slate-100:not(.n8n-studio-root *):hover,
+  button.bg-slate-800:not(.n8n-studio-root *):hover {
     background-color: rgba(255, 255, 255, 0.95) !important;
     border-color: rgba(0, 0, 0, 0.22) !important;
     color: #000000 !important;
   }
-  button.bg-white svg,
-  button.bg-slate-800 svg {
+  button.bg-white:not(.n8n-studio-root *) svg,
+  button.bg-slate-800:not(.n8n-studio-root *) svg {
     color: #000000 !important;
     stroke: #000000 !important;
   }
@@ -1285,9 +1290,9 @@ aside button {
   /* ------------------------------------------------------------------------
      6. FORMULÁRIOS & CAMPOS NO TEMA CLARO
      ------------------------------------------------------------------------ */
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"]),
-  select,
-  textarea {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"]):not(.n8n-studio-root *),
+  select:not(.n8n-studio-root *),
+  textarea:not(.n8n-studio-root *) {
     background-color: rgba(255, 255, 255, 0.80) !important;
     backdrop-filter: blur(12px) !important;
     -webkit-backdrop-filter: blur(12px) !important;
@@ -1295,17 +1300,17 @@ aside button {
     color: #000000 !important;
     box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04) !important;
   }
-  input::placeholder,
-  textarea::placeholder {
+  input:not(.n8n-studio-root *)::placeholder,
+  textarea:not(.n8n-studio-root *)::placeholder {
     color: rgba(0, 0, 0, 0.45) !important;
   }
-  input:focus,
-  select:focus,
-  textarea:focus {
+  input:not(.n8n-studio-root *):focus,
+  select:not(.n8n-studio-root *):focus,
+  textarea:not(.n8n-studio-root *):focus {
     border-color: #000000 !important;
     box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.10), inset 0 1px 2px rgba(0, 0, 0, 0.04) !important;
   }
-  select option {
+  select:not(.n8n-studio-root *) option {
     background-color: #ffffff !important;
     color: #000000 !important;
   }
@@ -1451,6 +1456,49 @@ html, body, #root {
 .sge-map-container .leaflet-popup-tip {
   background: #ffffff !important;
   color: #0f172a !important;
+}
+
+/* ==========================================================================
+   ESTÚDIO VISUAL N8N (.n8n-studio-root) — ISOLAMENTO DE ESTILO & REACT FLOW
+   ========================================================================== */
+.n8n-studio-root {
+  isolation: isolate;
+  color-scheme: dark;
+}
+
+.n8n-studio-root .react-flow__edges,
+.n8n-studio-root .react-flow__edge-labels,
+.n8n-studio-root .react-flow svg.react-flow__edges {
+  max-width: none !important;
+  height: 100% !important;
+  width: 100% !important;
+}
+
+.n8n-studio-root .react-flow__controls button {
+  background-color: #0f172a !important;
+  color: #e2e8f0 !important;
+  border-color: #334155 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+
+.n8n-studio-root .react-flow__controls button:hover {
+  background-color: #1e293b !important;
+}
+
+.n8n-studio-root .react-flow__controls button svg {
+  fill: #e2e8f0 !important;
+  stroke: #e2e8f0 !important;
+}
+
+.n8n-studio-root .react-flow__minimap {
+  background-color: #090d16 !important;
+  border: 1px solid #1e293b !important;
+  border-radius: 0.75rem !important;
+}
+
+.n8n-studio-root .react-flow__attribution {
+  display: none !important;
 }
 
 

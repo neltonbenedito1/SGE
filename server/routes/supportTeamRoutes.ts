@@ -502,4 +502,5 @@ export function registerSupportTeamRoutes(app: Express): void {
       }
     }
   );
+
 }

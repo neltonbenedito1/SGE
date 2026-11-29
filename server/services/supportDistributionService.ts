@@ -623,6 +623,309 @@ interface SelectionPlan {
   candidatesChecked: SupportDistributionCandidateCheck[];
 }
 
+const GENERIC_DEPT_NAMES = new Set([
+  'geral',
+  'atendimento geral',
+  'triagem',
+  'triagem geral',
+  'suporte geral',
+  'atendimento inteligente',
+]);
+
+export function isGenericDefaultDepartment(dept?: { nome?: string; padrao?: boolean } | null): boolean {
+  if (!dept) return true;
+  if (dept.padrao) return true;
+  const norm = normalizeText(dept.nome || '');
+  return GENERIC_DEPT_NAMES.has(norm);
+}
+
+export async function emitRequesterForwardingNotification(params: {
+  ticket: {
+    id: string;
+    codigo: string;
+    tenant_id: string;
+    assunto: string;
+    solicitante_id?: string;
+    solicitante_email?: string;
+    solicitante_role?: string;
+  };
+  departamentoNome: string;
+  responsavelNome?: string | null;
+  responsavelTipo?: 'humano' | 'ia' | null;
+  motivo?: string;
+}): Promise<void> {
+  if (!params.ticket.solicitante_id) return;
+  try {
+    const db = getFirestoreInstance();
+    const areaNome = params.departamentoNome || 'Atendimento Geral';
+    const hasHuman = Boolean(params.responsavelNome && params.responsavelTipo === 'humano');
+    const titulo = hasHuman
+      ? `Solicitação ${params.ticket.codigo} encaminhada para ${params.responsavelNome}`
+      : `Solicitação ${params.ticket.codigo} encaminhada para ${areaNome}`;
+    const mensagem = hasHuman
+      ? `O seu pedido "${params.ticket.assunto}" foi encaminhado para a área ${areaNome} sob responsabilidade de ${params.responsavelNome}.`
+      : `O seu pedido "${params.ticket.assunto}" foi encaminhado para a área responsável (${areaNome}) e aguarda atendimento.`;
+
+    await db.collection(NOTIFICATIONS_COL).add({
+      tenant_id: params.ticket.tenant_id || 'global',
+      destinatario_id: params.ticket.solicitante_id,
+      destinatario_email: params.ticket.solicitante_email || '',
+      destinatario_role: params.ticket.solicitante_role || 'user',
+      titulo,
+      mensagem,
+      tipo: 'info',
+      lido: false,
+      ticket_id: params.ticket.id,
+      link_tab: 'support_portal',
+      created_at: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    console.warn('[SupportDistribution] Falha não bloqueante ao notificar solicitante:', err?.message);
+  }
+}
+
+export async function resolveBestDepartmentForTicket(params: {
+  tenantId: string;
+  currentDepartmentId?: string;
+  currentDepartmentName?: string;
+  preferredDepartmentId?: string;
+  suggestedAreaName?: string;
+  categoria?: string;
+  assunto?: string;
+  mensagem?: string;
+  forceInferFromText?: boolean;
+}): Promise<{ departamentoId: string; departamentoNome: string; inferred: boolean }> {
+  const depts = await listSupportDepartments({ tenantId: params.tenantId, includeInactive: false });
+  if (depts.length === 0) {
+    return {
+      departamentoId: params.preferredDepartmentId || params.currentDepartmentId || 'geral',
+      departamentoNome: params.currentDepartmentName || 'Atendimento Geral',
+      inferred: false,
+    };
+  }
+
+  const byId = new Map(depts.map((d) => [d.id, d]));
+  const currentDept = params.currentDepartmentId ? byId.get(params.currentDepartmentId) || null : null;
+  const preferredDept = params.preferredDepartmentId ? byId.get(params.preferredDepartmentId) || null : null;
+
+  // Preserve explicit non-generic destination unless AI explicitly suggested another department or forceInferFromText is set
+  if (preferredDept && !isGenericDefaultDepartment(preferredDept) && !params.forceInferFromText && !params.suggestedAreaName) {
+    return {
+      departamentoId: preferredDept.id,
+      departamentoNome: preferredDept.nome,
+      inferred: false,
+    };
+  }
+
+  const db = getFirestoreInstance();
+  const agentsSnap = await db.collection(AGENTS_COL).get().catch(() => null);
+  const deptSpecialties = new Map<string, string[]>();
+  if (agentsSnap) {
+    for (const d of agentsSnap.docs) {
+      const ag = mapRawAgent(d.id, d.data() || {});
+      if (ag.estado !== 'activo' || ag.tipo !== 'humano') continue;
+      if (ag.tenant_id !== 'global' && ag.tenant_id !== params.tenantId) continue;
+      const specs = (ag.regras_atribuicao?.categorias_especialidade || []).map(normalizeText).filter(Boolean);
+      if (specs.length === 0) continue;
+      for (const depId of Array.from(new Set([ag.departamento_id, ...ag.departamentos_autorizados].filter(Boolean)))) {
+        const list = deptSpecialties.get(depId) || [];
+        list.push(...specs);
+        deptSpecialties.set(depId, list);
+      }
+    }
+  }
+
+  const suggestedNorm = normalizeText(params.suggestedAreaName || '');
+  const textNorm = normalizeText(`${params.categoria || ''} ${params.assunto || ''} ${params.mensagem || ''}`);
+  const combinedNorm = normalizeText(`${suggestedNorm} ${textNorm}`);
+
+  const isFinanceQuery = /\b(propina|propinas|pagamento|pagamentos|recibo|recibos|fatura|factura|mpesa|m-pesa|emola|e-mola|taxa|taxas|multa|multas|financeiro|financeira|financas|contabilidade|tesouraria|salario|salarios|reembolso|cobranca|divida|bolsa|mensalidade|mensalidades)\b/i.test(
+    combinedNorm
+  );
+  const isTechQuery = /\b(ti|tecnico|tecnica|informatica|sistema|sistemas|acesso|acessos|credencial|credenciais|senha|password|login|autenticacao|qr|servidor|smtp|email|e-mail|backup|api|n8n|ia|integracao|plataforma|portal|lento|travou|erro|bug|falha|permissao|permissoes|token)\b/i.test(
+    combinedNorm
+  );
+  const isAdminQuery = /\b(matricula|matriculas|admissao|admissoes|inscricao|inscricoes|pauta|pautas|nota|notas|avaliacao|avaliacoes|exame|exames|turma|turmas|classe|classes|disciplina|disciplinas|curso|cursos|docente|docentes|professor|professores|estudante|estudantes|aluno|alunos|certificado|declaracao|historico|biblioteca|livro|livros|acervo|contrato|registo|secretaria|administracao|direccao|direcao|horario|horarios|assiduidade|falta|faltas|transferencia|boletim|ficha)\b/i.test(
+    combinedNorm
+  );
+
+  let bestDept: SupportDepartment | null = null;
+  let bestScore = 0;
+
+  for (const dept of depts) {
+    const deptNameNorm = normalizeText(dept.nome);
+    const deptTokens = deptNameNorm.split(/[^a-z0-9]+/).filter((tk) => tk.length >= 2);
+    let score = 0;
+
+    if (suggestedNorm && (deptNameNorm === suggestedNorm || deptNameNorm.includes(suggestedNorm) || suggestedNorm.includes(deptNameNorm))) {
+      score += 12;
+    }
+
+    for (const tk of deptTokens) {
+      const escaped = tk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${escaped}\\b`, 'i').test(combinedNorm)) {
+        score += 6;
+      }
+    }
+
+    const specs = deptSpecialties.get(dept.id) || [];
+    for (const sp of specs) {
+      if (combinedNorm.includes(sp)) {
+        score += 5;
+      }
+    }
+
+    if (isFinanceQuery && /(financ|contab|tesour|propin)/i.test(deptNameNorm)) score += 7;
+    if (isTechQuery && /(\bti\b|tecnic|informatic|sistema|infra)/i.test(deptNameNorm)) score += 7;
+    if (isAdminQuery && /(admin|secretar|academ|pedagog|gest|biblio)/i.test(deptNameNorm)) score += 6;
+
+    // Slight preference to non-generic specialized departments on tie
+    if (score > 0 && !isGenericDefaultDepartment(dept)) {
+      score += 0.5;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestDept = dept;
+    }
+  }
+
+  if (bestDept && bestScore > 0) {
+    return {
+      departamentoId: bestDept.id,
+      departamentoNome: bestDept.nome,
+      inferred: bestDept.id !== (currentDept?.id || params.currentDepartmentId),
+    };
+  }
+
+  const fallback = preferredDept || currentDept || depts.find((d) => d.padrao) || depts[0];
+  return {
+    departamentoId: fallback.id,
+    departamentoNome: fallback.nome,
+    inferred: false,
+  };
+}
+
+export async function pickBestHumanSpecialistForArea(params: {
+  ticket: {
+    tenant_id: string;
+    categoria: string;
+    departamento_id: string;
+  };
+  targetDepartmentId: string;
+  excludeAgentIds?: string[];
+  allowFallbackToOtherDepts?: boolean;
+  nowDate?: Date;
+}): Promise<{ agent: SupportAgent | null; reason: string }> {
+  const db = getFirestoreInstance();
+  const [agentsSnap, depts] = await Promise.all([
+    db.collection(AGENTS_COL).get(),
+    listSupportDepartments({ tenantId: params.ticket.tenant_id, includeInactive: false }),
+  ]);
+
+  const nowDate = params.nowDate || new Date();
+  const excluded = new Set(params.excludeAgentIds || []);
+  const allHumans = agentsSnap.docs
+    .map((d: any) => mapRawAgent(d.id, d.data() || {}))
+    .filter(
+      (ag: SupportAgent) =>
+        ag.tipo === 'humano' &&
+        ag.estado === 'activo' &&
+        !excluded.has(ag.id) &&
+        (ag.tenant_id === 'global' || ag.tenant_id === params.ticket.tenant_id) &&
+        ag.regras_atribuicao?.auto_atribuir !== false &&
+        ag.carga_actual < ag.limite_simultaneo
+    );
+
+  if (allHumans.length === 0) {
+    return { agent: null, reason: 'Nenhum técnico humano activo com capacidade disponível.' };
+  }
+
+  const defaultDeptIds = new Set(depts.filter((d) => isGenericDefaultDepartment(d)).map((d) => d.id));
+  const catNorm = normalizeText(params.ticket.categoria || '');
+
+  const rankAndPick = (pool: SupportAgent[]): SupportAgent | null => {
+    if (pool.length === 0) return null;
+    const sorted = [...pool].sort((a, b) => {
+      const specA = (a.regras_atribuicao?.categorias_especialidade || []).some((s) => normalizeText(s) === catNorm) ? 1 : 0;
+      const specB = (b.regras_atribuicao?.categorias_especialidade || []).some((s) => normalizeText(s) === catNorm) ? 1 : 0;
+      if (specA !== specB) return specB - specA;
+
+      const ratioA = a.carga_actual / Math.max(1, a.limite_simultaneo);
+      const ratioB = b.carga_actual / Math.max(1, b.limite_simultaneo);
+      if (ratioA !== ratioB) return ratioA - ratioB;
+      if (a.carga_actual !== b.carga_actual) return a.carga_actual - b.carga_actual;
+      const priA = Number(a.regras_atribuicao?.prioridade_atribuicao ?? 50);
+      const priB = Number(b.regras_atribuicao?.prioridade_atribuicao ?? 50);
+      if (priA !== priB) return priB - priA;
+      return a.nome.localeCompare(b.nome, 'pt');
+    });
+    return sorted[0];
+  };
+
+  const inArea = (ag: SupportAgent) =>
+    ag.departamento_id === params.targetDepartmentId ||
+    ag.departamentos_autorizados.includes(params.targetDepartmentId);
+
+  const areaHumans = allHumans.filter(inArea);
+
+  // Pass 1: online + within working hours in target area
+  const p1 = areaHumans.filter(
+    (ag) => ag.disponibilidade === 'online' && (ag.regras_atribuicao?.apenas_horario === false || isWithinWorkingHours(ag.horario_atendimento, nowDate))
+  );
+  if (p1.length > 0) {
+    const picked = rankAndPick(p1)!;
+    return { agent: picked, reason: `Atribuído a ${picked.nome} (online na área de destino).` };
+  }
+
+  // Pass 2: online or ocupado + within working hours in target area
+  const p2 = areaHumans.filter(
+    (ag) =>
+      (ag.disponibilidade === 'online' || ag.disponibilidade === 'ocupado') &&
+      (ag.regras_atribuicao?.apenas_horario === false || isWithinWorkingHours(ag.horario_atendimento, nowDate))
+  );
+  if (p2.length > 0) {
+    const picked = rankAndPick(p2)!;
+    return { agent: picked, reason: `Atribuído a ${picked.nome} na área de destino.` };
+  }
+
+  // Pass 3: immediate 24/7 assignment within target area (online/ocupado ignoring hours)
+  const p3 = areaHumans.filter((ag) => ag.disponibilidade === 'online' || ag.disponibilidade === 'ocupado');
+  if (p3.length > 0) {
+    const picked = rankAndPick(p3)!;
+    return { agent: picked, reason: `Atribuído de imediato a ${picked.nome} na área de destino.` };
+  }
+
+  // Pass 4: fallback to active online/ocupado specialist in default/general queue if area has no assigned staff yet
+  if (params.allowFallbackToOtherDepts) {
+    const defaultHumans = allHumans.filter(
+      (ag) =>
+        (ag.disponibilidade === 'online' || ag.disponibilidade === 'ocupado') &&
+        (defaultDeptIds.has(ag.departamento_id) ||
+          ag.departamentos_autorizados.some((dId) => defaultDeptIds.has(dId)))
+    );
+    const onlineDef = defaultHumans.filter((ag) => ag.disponibilidade === 'online');
+    const picked = rankAndPick(onlineDef.length > 0 ? onlineDef : defaultHumans);
+    if (picked) {
+      return {
+        agent: picked,
+        reason: `Área sem técnico exclusivo disponível; atribuído a ${picked.nome} para atendimento imediato.`,
+      };
+    }
+
+    const anyOnline = allHumans.filter((ag) => ag.disponibilidade === 'online' || ag.disponibilidade === 'ocupado');
+    const pickedAny = rankAndPick(anyOnline);
+    if (pickedAny) {
+      return {
+        agent: pickedAny,
+        reason: `Atribuído a ${pickedAny.nome} para cobertura imediata da área.`,
+      };
+    }
+  }
+
+  return { agent: null, reason: 'Nenhum técnico humano disponível para atribuição imediata.' };
+}
+
 async function computeSelectionPlan(params: {
   rule: {
     metodo: SupportDistributionStrategy;
@@ -787,18 +1090,29 @@ async function computeSelectionPlan(params: {
 
   if (rule.metodo === 'ia_primeiro') {
     const aiAgents = allAgents.filter((a) => a.tipo === 'ia');
-    const eligibleAi: SupportAgent[] = [];
+    const strictEligibleAi: SupportAgent[] = [];
+    const globalFallbackAi: SupportAgent[] = [];
 
     for (const ia of aiAgents) {
       let exclusion = '';
+      const cfg = aiConfigMap.get(ia.id);
+      const isGlobalCapable =
+        ia.estado === 'activo' &&
+        (ia.tenant_id === 'global' || ia.tenant_id === ticket.tenant_id) &&
+        ia.carga_actual < ia.limite_simultaneo;
+
       if (ia.estado !== 'activo') {
         exclusion = `Agente IA "${ia.estado}"`;
       } else if (ia.tenant_id !== 'global' && ia.tenant_id !== ticket.tenant_id) {
         exclusion = 'Pertence a outra instituição';
-      } else if (ia.departamento_id !== targetDeptId && !ia.departamentos_autorizados.includes(targetDeptId)) {
-        exclusion = 'Não autorizado para esta fila';
       } else if (ia.carga_actual >= ia.limite_simultaneo) {
         exclusion = `Capacidade simultânea IA atingida (${ia.carga_actual}/${ia.limite_simultaneo})`;
+      } else if (ia.departamento_id !== targetDeptId && !ia.departamentos_autorizados.includes(targetDeptId)) {
+        if (isGlobalCapable && ia.tenant_id === 'global' && cfg?.auto_responder_tickets !== false) {
+          globalFallbackAi.push(ia);
+        } else {
+          exclusion = 'Não autorizado para esta fila';
+        }
       }
       candidatesChecked.push({
         agent_id: ia.id,
@@ -810,8 +1124,12 @@ async function computeSelectionPlan(params: {
         limite_simultaneo: ia.limite_simultaneo,
         disponibilidade: ia.disponibilidade,
       });
-      if (!exclusion) eligibleAi.push(ia);
+      if (!exclusion && (ia.departamento_id === targetDeptId || ia.departamentos_autorizados.includes(targetDeptId))) {
+        strictEligibleAi.push(ia);
+      }
     }
+
+    const eligibleAi = strictEligibleAi.length > 0 ? strictEligibleAi : globalFallbackAi;
 
     let chosenAi: SupportAgent | null = null;
     if (eligibleAi.length > 0) {
@@ -996,6 +1314,7 @@ export async function distributeTicketAutomatically(params: {
   ruleId?: string;
   fallbackStrategy?: SupportDistributionStrategy;
   requireMatchedRule?: boolean;
+  autoPickupWithoutRule?: boolean;
   slaEscalation?: boolean;
   actor: AuthenticatedUser;
   meta?: { ip?: string; userAgent?: string };
@@ -1053,17 +1372,75 @@ export async function distributeTicketAutomatically(params: {
     return null;
   }
 
-  const effectiveRule = chosenRule || {
-    metodo: params.fallbackStrategy || 'menor_carga',
-    destino_departamento_id: ticket.departamento_id,
-    destino_agent_id: null,
-    auto_executar_ia: false,
-    escalonar_para_humano_se_ia_falhar: true,
-    respeitar_horario_atendimento: true,
-    exigir_disponibilidade_online: true,
-    permitir_ocupado_se_sem_online: true,
-    ultimo_agent_id: null,
-  };
+  let implicitAiRule:
+    | {
+        metodo: SupportDistributionStrategy;
+        destino_departamento_id: string;
+        destino_agent_id: null;
+        auto_executar_ia: boolean;
+        escalonar_para_humano_se_ia_falhar: boolean;
+        respeitar_horario_atendimento: boolean;
+        exigir_disponibilidade_online: boolean;
+        permitir_ocupado_se_sem_online: boolean;
+        ultimo_agent_id: null;
+      }
+    | null = null;
+
+  if (params.autoPickupWithoutRule && (!chosenRule || (chosenRule.metodo !== 'ia_primeiro' && !chosenRule.destino_agent_id))) {
+    const [agSnap, aiCfgSnap] = await Promise.all([
+      db.collection(AGENTS_COL).get(),
+      db.collection(AI_CONFIGS_COL).get(),
+    ]);
+    const aiCfgMap = new Map<string, any>();
+    for (const c of aiCfgSnap.docs) aiCfgMap.set(c.id, c.data() || {});
+
+    const hasActiveAutoAi = agSnap.docs.some((d: any) => {
+      const ag = mapRawAgent(d.id, d.data() || {});
+      if (ag.tipo !== 'ia' || ag.estado !== 'activo') return false;
+      if (ag.tenant_id !== 'global' && ag.tenant_id !== ticket.tenant_id) return false;
+      if (ag.carga_actual >= ag.limite_simultaneo) return false;
+      return aiCfgMap.get(ag.id)?.auto_responder_tickets !== false;
+    });
+
+    if (hasActiveAutoAi) {
+      const bestDept = await resolveBestDepartmentForTicket({
+        tenantId: ticket.tenant_id,
+        currentDepartmentId: ticket.departamento_id,
+        currentDepartmentName: ticket.departamento_nome,
+        preferredDepartmentId: chosenRule?.destino_departamento_id || ticket.departamento_id,
+        categoria: ticket.categoria,
+        assunto: ticket.assunto,
+        mensagem: messageText,
+      });
+
+      implicitAiRule = {
+        metodo: 'ia_primeiro',
+        destino_departamento_id: bestDept.departamentoId,
+        destino_agent_id: null,
+        auto_executar_ia: true,
+        escalonar_para_humano_se_ia_falhar: true,
+        respeitar_horario_atendimento: false,
+        exigir_disponibilidade_online: true,
+        permitir_ocupado_se_sem_online: true,
+        ultimo_agent_id: null,
+      };
+    } else if (!chosenRule) {
+      return null;
+    }
+  }
+
+  const effectiveRule = implicitAiRule ||
+    chosenRule || {
+      metodo: params.fallbackStrategy || 'menor_carga',
+      destino_departamento_id: ticket.departamento_id,
+      destino_agent_id: null,
+      auto_executar_ia: false,
+      escalonar_para_humano_se_ia_falhar: true,
+      respeitar_horario_atendimento: true,
+      exigir_disponibilidade_online: true,
+      permitir_ocupado_se_sem_online: true,
+      ultimo_agent_id: null,
+    };
 
   const plan = await computeSelectionPlan({
     rule: effectiveRule,
@@ -1074,6 +1451,33 @@ export async function distributeTicketAutomatically(params: {
       departamento_nome: ticket.departamento_nome,
     },
   });
+
+  // Fallback for immediate pickup when working-hours filter left queue empty despite online active staff
+  if (
+    params.autoPickupWithoutRule &&
+    !plan.selectedAgent &&
+    effectiveRule.metodo !== 'fila_departamento' &&
+    effectiveRule.metodo !== 'ia_primeiro'
+  ) {
+    const outOfHoursOnly = plan.candidatesChecked.some(
+      (c) => c.tipo === 'humano' && !c.elegivel && c.motivo_exclusao === 'Fora do horário de atendimento'
+    );
+    if (outOfHoursOnly) {
+      const immediateHuman = await pickBestHumanSpecialistForArea({
+        ticket: {
+          tenant_id: ticket.tenant_id,
+          categoria: ticket.categoria,
+          departamento_id: plan.departamentoId,
+        },
+        targetDepartmentId: plan.departamentoId,
+        allowFallbackToOtherDepts: true,
+      });
+      if (immediateHuman.agent) {
+        plan.selectedAgent = immediateHuman.agent;
+        plan.reason = immediateHuman.reason;
+      }
+    }
+  }
 
   const deptChanged = plan.departamentoId && plan.departamentoId !== ticket.departamento_id;
   const agentChanged = Boolean(plan.selectedAgent && plan.selectedAgent.id !== ticket.responsavel_id);
@@ -1177,6 +1581,7 @@ export async function distributeTicketAutomatically(params: {
       await db.collection(NOTIFICATIONS_COL).add({
         tenant_id: 'global',
         destinatario_id: plan.selectedAgent.uid,
+        destinatario_email: plan.selectedAgent.email || '',
         destinatario_role: 'suporte',
         titulo: `Solicitação distribuída (${ticket.codigo})`,
         mensagem: `O pedido "${ticket.assunto}" foi-lhe atribuído automaticamente (${plan.departamentoNome}).`,
@@ -1187,6 +1592,17 @@ export async function distributeTicketAutomatically(params: {
         created_at: nowIso,
       });
     } catch {}
+  }
+
+  const willAutoExecuteAi = Boolean(plan.selectedAgent?.tipo === 'ia' && effectiveRule.auto_executar_ia);
+  if (!willAutoExecuteAi && (agentChanged || deptChanged)) {
+    await emitRequesterForwardingNotification({
+      ticket,
+      departamentoNome: plan.departamentoNome,
+      responsavelNome: nextAgentNome,
+      responsavelTipo: nextAgentTipo,
+      motivo: plan.reason,
+    });
   }
 
   await recordAuditLog({
@@ -1208,48 +1624,34 @@ export async function distributeTicketAutomatically(params: {
     user_agent: params.meta?.userAgent,
   });
 
-  // Auto-execute AI if routed to an AI Agent and rule enables auto_executar_ia
+  // Auto-execute AI if routed to an AI Agent and policy enables auto_executar_ia
   let iaExecutada = false;
-  if (
-    plan.selectedAgent?.tipo === 'ia' &&
-    chosenRule?.auto_executar_ia
-  ) {
+  if (willAutoExecuteAi && plan.selectedAgent) {
     try {
       const { runSupportAiForTicket } = await import('./supportAiService');
       const aiOutcome = await runSupportAiForTicket({
         ticketId: ticket.id,
         agentId: plan.selectedAgent.id,
         actor: params.actor,
+        autoEscalateOnError: true,
       });
       iaExecutada = true;
 
-      // If AI immediately escalated and rule specifies human fallback, auto-assign to an available human in fallback queue
-      if (aiOutcome?.escalonado && chosenRule.escalonar_para_humano_se_ia_falhar) {
+      // If AI immediately escalated and still lacks a human assignee, assign an eligible specialist in the target area
+      if (aiOutcome?.escalonado && effectiveRule.escalonar_para_humano_se_ia_falhar) {
         const refreshedSnap = await ticketRef.get();
         const refreshedData = refreshedSnap.exists ? ({ ...(refreshedSnap.data() || {}), id: ticket.id } as SupportTicket) : null;
         if (refreshedData && !refreshedData.responsavel_id) {
-          const fallbackHumanPlan = await computeSelectionPlan({
-            rule: {
-              metodo: 'menor_carga',
-              destino_departamento_id: refreshedData.departamento_id,
-              destino_agent_id: null,
-              escalonar_para_humano_se_ia_falhar: false,
-              respeitar_horario_atendimento: chosenRule.respeitar_horario_atendimento,
-              exigir_disponibilidade_online: chosenRule.exigir_disponibilidade_online,
-              permitir_ocupado_se_sem_online: chosenRule.permitir_ocupado_se_sem_online,
-            },
-            ticket: {
-              tenant_id: refreshedData.tenant_id,
-              categoria: refreshedData.categoria,
-              departamento_id: refreshedData.departamento_id,
-              departamento_nome: refreshedData.departamento_nome,
-            },
+          const picked = await pickBestHumanSpecialistForArea({
+            ticket: refreshedData,
+            targetDepartmentId: refreshedData.departamento_id,
+            allowFallbackToOtherDepts: true,
           });
-          if (fallbackHumanPlan.selectedAgent) {
+          if (picked.agent) {
             const fbIso = new Date().toISOString();
             await ticketRef.update({
-              responsavel_id: fallbackHumanPlan.selectedAgent.id,
-              responsavel_nome: fallbackHumanPlan.selectedAgent.nome,
+              responsavel_id: picked.agent.id,
+              responsavel_nome: picked.agent.nome,
               responsavel_tipo: 'humano',
               estado: 'em_atendimento',
               ultima_interacao: fbIso,
@@ -1260,56 +1662,112 @@ export async function distributeTicketAutomatically(params: {
               tenant_id: ticket.tenant_id,
               de_responsavel_id: plan.selectedAgent.id,
               de_responsavel_nome: plan.selectedAgent.nome,
-              para_responsavel_id: fallbackHumanPlan.selectedAgent.id,
-              para_responsavel_nome: fallbackHumanPlan.selectedAgent.nome,
+              para_responsavel_id: picked.agent.id,
+              para_responsavel_nome: picked.agent.nome,
               de_departamento_id: refreshedData.departamento_id,
               de_departamento_nome: refreshedData.departamento_nome || '',
-              para_departamento_id: fallbackHumanPlan.departamentoId,
-              para_departamento_nome: fallbackHumanPlan.departamentoNome,
-              motivo: `Fallback humano automático após escalonamento IA para ${fallbackHumanPlan.selectedAgent.nome}`,
+              para_departamento_id: refreshedData.departamento_id,
+              para_departamento_nome: refreshedData.departamento_nome || plan.departamentoNome,
+              motivo: `Responsável da área atribuído após escalonamento IA: ${picked.agent.nome}`,
               actor_id: params.actor.uid,
               actor_email: params.actor.email || 'distribution-engine',
               created_at: fbIso,
             });
-            await recalculateAgentLoadSafe(fallbackHumanPlan.selectedAgent.id);
+            await recalculateAgentLoadSafe(picked.agent.id);
+            if (picked.agent.uid && picked.agent.uid !== params.actor.uid) {
+              try {
+                await db.collection(NOTIFICATIONS_COL).add({
+                  tenant_id: 'global',
+                  destinatario_id: picked.agent.uid,
+                  destinatario_email: picked.agent.email || '',
+                  destinatario_role: 'suporte',
+                  titulo: `Solicitação atribuída (${ticket.codigo})`,
+                  mensagem: `O pedido "${ticket.assunto}" foi escalonado pela IA e atribuído a si (${refreshedData.departamento_nome || plan.departamentoNome}).`,
+                  tipo: ticket.prioridade === 'urgente' ? 'urgente' : 'info',
+                  lido: false,
+                  ticket_id: ticket.id,
+                  link_tab: 'assistant_tickets',
+                  created_at: fbIso,
+                });
+              } catch {}
+            }
+            await emitRequesterForwardingNotification({
+              ticket: refreshedData,
+              departamentoNome: refreshedData.departamento_nome || plan.departamentoNome,
+              responsavelNome: picked.agent.nome,
+              responsavelTipo: 'humano',
+            });
           }
         }
       }
     } catch (aiErr: any) {
       // Non-blocking: AI execution failure must never break ticket creation or distribution
       console.warn('[SupportDistribution] Falha não bloqueante na execução automática de IA:', aiErr?.message);
-      if (chosenRule.escalonar_para_humano_se_ia_falhar) {
+      if (effectiveRule.escalonar_para_humano_se_ia_falhar) {
         try {
-          const fallbackPlan = await computeSelectionPlan({
-            rule: {
-              metodo: 'menor_carga',
-              destino_departamento_id: plan.departamentoId,
-              destino_agent_id: null,
-              escalonar_para_humano_se_ia_falhar: false,
-              respeitar_horario_atendimento: chosenRule.respeitar_horario_atendimento,
-              exigir_disponibilidade_online: chosenRule.exigir_disponibilidade_online,
-              permitir_ocupado_se_sem_online: chosenRule.permitir_ocupado_se_sem_online,
-            },
+          const picked = await pickBestHumanSpecialistForArea({
             ticket: {
               tenant_id: ticket.tenant_id,
               categoria: ticket.categoria,
               departamento_id: plan.departamentoId,
-              departamento_nome: plan.departamentoNome,
             },
+            targetDepartmentId: plan.departamentoId,
+            allowFallbackToOtherDepts: true,
           });
-          if (fallbackPlan.selectedAgent) {
-            const fbIso = new Date().toISOString();
+          const fbIso = new Date().toISOString();
+          if (picked.agent) {
             await ticketRef.update({
-              responsavel_id: fallbackPlan.selectedAgent.id,
-              responsavel_nome: fallbackPlan.selectedAgent.nome,
+              departamento_id: plan.departamentoId,
+              departamento_nome: plan.departamentoNome,
+              responsavel_id: picked.agent.id,
+              responsavel_nome: picked.agent.nome,
               responsavel_tipo: 'humano',
               estado: 'em_atendimento',
               ultima_interacao: fbIso,
               updated_at: fbIso,
             });
+            await db.collection(ASSIGNMENTS_COL).add({
+              ticket_id: ticket.id,
+              tenant_id: ticket.tenant_id,
+              de_responsavel_id: plan.selectedAgent.id,
+              de_responsavel_nome: plan.selectedAgent.nome,
+              para_responsavel_id: picked.agent.id,
+              para_responsavel_nome: picked.agent.nome,
+              de_departamento_id: ticket.departamento_id,
+              de_departamento_nome: ticket.departamento_nome || '',
+              para_departamento_id: plan.departamentoId,
+              para_departamento_nome: plan.departamentoNome,
+              motivo: `Fallback automático para ${picked.agent.nome} após indisponibilidade do agente IA`,
+              actor_id: params.actor.uid,
+              actor_email: params.actor.email || 'distribution-engine',
+              created_at: fbIso,
+            });
             await recalculateAgentLoadSafe(plan.selectedAgent.id);
-            await recalculateAgentLoadSafe(fallbackPlan.selectedAgent.id);
+            await recalculateAgentLoadSafe(picked.agent.id);
+            if (picked.agent.uid && picked.agent.uid !== params.actor.uid) {
+              try {
+                await db.collection(NOTIFICATIONS_COL).add({
+                  tenant_id: 'global',
+                  destinatario_id: picked.agent.uid,
+                  destinatario_email: picked.agent.email || '',
+                  destinatario_role: 'suporte',
+                  titulo: `Solicitação atribuída (${ticket.codigo})`,
+                  mensagem: `O pedido "${ticket.assunto}" foi atribuído a si (${plan.departamentoNome}).`,
+                  tipo: ticket.prioridade === 'urgente' ? 'urgente' : 'info',
+                  lido: false,
+                  ticket_id: ticket.id,
+                  link_tab: 'assistant_tickets',
+                  created_at: fbIso,
+                });
+              } catch {}
+            }
           }
+          await emitRequesterForwardingNotification({
+            ticket,
+            departamentoNome: plan.departamentoNome,
+            responsavelNome: picked.agent?.nome || null,
+            responsavelTipo: picked.agent ? 'humano' : null,
+          });
         } catch {}
       }
     }
@@ -1344,7 +1802,8 @@ export async function autoDistributeNewTicketSafe(
     const res = await distributeTicketAutomatically({
       ticketId: ticket.id,
       initialMessageText,
-      requireMatchedRule: true,
+      requireMatchedRule: false,
+      autoPickupWithoutRule: true,
       actor,
       meta,
     });

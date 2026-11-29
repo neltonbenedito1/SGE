@@ -537,7 +537,92 @@ export const SupportTicketRatingSchema = z.object({
 // ============================================================================
 
 export const SupportAiExecutionModeSchema = z.enum(['gemini_direct', 'n8n_webhook', 'hibrido']);
-export const SupportAiModelSchema = z.enum(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+export const SupportAiModelSchema = z.string().min(2, 'Seleccione um modelo de IA válido.').max(120).trim();
+
+export const N8nWorkflowNodeTypeSchema = z.enum([
+  'ticket_trigger',
+  'webhook_trigger',
+  'schedule_trigger',
+  'form_trigger',
+  'email_trigger',
+  'manual_trigger',
+  'if_condition',
+  'switch_router',
+  'merge_nodes',
+  'wait_delay',
+  'loop_items',
+  'filter_items',
+  'ai_agent',
+  'gemini_llm',
+  'conversation_memory',
+  'text_classifier',
+  'info_extractor',
+  'summarizer',
+  'faq_search',
+  'kb_search',
+  'vector_search',
+  'respond_user',
+  'escalate_human',
+  'create_ticket',
+  'update_ticket',
+  'send_notification',
+  'send_email',
+  'send_whatsapp_sms',
+  'webhook_io',
+  'http_request',
+  'plugin_extension',
+  'google_sheets',
+  'external_n8n',
+  'code_js',
+  'edit_fields',
+  'format_date',
+  'sticky_note',
+]);
+
+export const N8nWorkflowNodeSchema = z.object({
+  id: z.string().min(1).max(80),
+  type: N8nWorkflowNodeTypeSchema,
+  name: z.string().min(1).max(120).trim(),
+  position: z.object({
+    x: z.number().min(-20000).max(20000),
+    y: z.number().min(-20000).max(20000),
+  }),
+  parameters: z.record(z.string(), z.any()).default({}),
+  disabled: z.boolean().optional(),
+  continueOnFail: z.boolean().optional(),
+  retryOnFail: z.boolean().optional(),
+  maxTries: z.number().int().min(1).max(5).optional(),
+  timeoutMs: z.number().int().min(100).max(60000).optional(),
+  notes: z.string().max(1000).optional(),
+});
+
+export const N8nWorkflowConnectionSchema = z.object({
+  id: z.string().min(1).max(100),
+  sourceNodeId: z.string().min(1).max(80),
+  sourceOutput: z.string().min(1).max(60).default('main'),
+  targetNodeId: z.string().min(1).max(80),
+  targetInput: z.string().min(1).max(60).default('main'),
+});
+
+export const N8nWorkflowDefinitionSchema = z.object({
+  version: z.number().int().min(1).max(100).default(1),
+  name: z.string().min(1).max(140).trim(),
+  active: z.boolean().default(false),
+  triggerMode: z.enum(['webhook', 'ticket', 'manual', 'schedule']).default('ticket'),
+  webhookSlug: z.string().max(140).optional(),
+  nodes: z.array(N8nWorkflowNodeSchema).max(60),
+  connections: z.array(N8nWorkflowConnectionSchema).max(160),
+  settings: z
+    .object({
+      timezone: z.string().max(80).optional(),
+      executionTimeoutSec: z.number().int().min(5).max(120).optional(),
+      saveExecutionLogs: z.boolean().optional(),
+      errorWorkflowNote: z.string().max(500).optional(),
+    })
+    .optional(),
+  updated_at: z.string().max(80).optional(),
+  updated_by: z.string().max(160).optional(),
+});
 
 export const SupportAiAgentCreateSchema = z.object({
   tenant_id: z.string().min(1).max(128).default('global'),
@@ -548,6 +633,7 @@ export const SupportAiAgentCreateSchema = z.object({
   estado: SupportAgentStatusSchema.default('activo'),
   limite_simultaneo: z.number().int().min(1).max(1000).default(100),
   modelo: SupportAiModelSchema.default('gemini-4-hydrogen'),
+  api_key: z.string().max(512).trim().optional(),
   modo_execucao: SupportAiExecutionModeSchema.default('gemini_direct'),
   prompt_sistema: z.string().min(10, 'Defina as instruções do agente IA (mínimo 10 caracteres).').max(8000).trim(),
   personalidade: z.string().max(500).trim().default('Profissional, objectivo e claro'),
@@ -558,6 +644,7 @@ export const SupportAiAgentCreateSchema = z.object({
   auto_responder_tickets: z.boolean().default(false),
   palavras_chave_escalonamento: z.array(z.string().min(1).max(80).trim()).max(40).default(['humano', 'urgente', 'reclamação', 'falar com atendente']),
   n8n_webhook_url: z.string().max(512).trim().optional().default(''),
+  n8n_workflow: N8nWorkflowDefinitionSchema.optional(),
   fallback_departamento_id: z.string().max(128).optional().default(''),
   idempotencyKey: z.string().max(180).optional(),
 }).strict();
@@ -570,6 +657,8 @@ export const SupportAiAgentUpdateSchema = z.object({
   estado: SupportAgentStatusSchema.optional(),
   limite_simultaneo: z.number().int().min(1).max(1000).optional(),
   modelo: SupportAiModelSchema.optional(),
+  api_key: z.string().max(512).trim().optional(),
+  clear_api_key: z.boolean().optional(),
   modo_execucao: SupportAiExecutionModeSchema.optional(),
   prompt_sistema: z.string().min(10).max(8000).trim().optional(),
   personalidade: z.string().max(500).trim().optional(),
@@ -580,7 +669,75 @@ export const SupportAiAgentUpdateSchema = z.object({
   auto_responder_tickets: z.boolean().optional(),
   palavras_chave_escalonamento: z.array(z.string().min(1).max(80).trim()).max(40).optional(),
   n8n_webhook_url: z.string().max(512).trim().optional(),
+  n8n_workflow: N8nWorkflowDefinitionSchema.optional(),
   fallback_departamento_id: z.string().max(128).optional(),
+}).strict();
+
+export const SupportAiWorkflowSaveSchema = z.object({
+  n8n_workflow: N8nWorkflowDefinitionSchema,
+  n8n_webhook_url: z.string().max(512).trim().optional(),
+  activate: z.boolean().optional(),
+  versionLabel: z.string().max(120).trim().optional(),
+}).strict();
+
+export const SupportAiWorkflowExecuteSchema = z.object({
+  n8n_workflow: N8nWorkflowDefinitionSchema.optional(),
+  assunto: z.string().max(180).trim().optional().default('Execução de teste n8n'),
+  mensagem: z.string().min(1, 'Introduza uma mensagem ou payload de teste.').max(4000).trim(),
+  tenant_id: z.string().min(1).max(128).optional().default('global'),
+  role: z.string().min(1).max(60).optional().default('tenant_admin'),
+}).strict();
+
+export const SupportAiWorkflowExecuteNodeSchema = z.object({
+  node: N8nWorkflowNodeSchema,
+  inputData: z.record(z.string(), z.any()).optional().default({}),
+  assunto: z.string().max(180).trim().optional().default('Teste unitário de nó'),
+  mensagem: z.string().max(4000).trim().optional().default('Consulta de teste unitário'),
+  tenant_id: z.string().min(1).max(128).optional().default('global'),
+  role: z.string().min(1).max(60).optional().default('tenant_admin'),
+}).strict();
+
+export const TenantWebhookCreateSchema = z.object({
+  tenant_id: z.string().min(1).max(128).default('global'),
+  nome: z.string().min(2, 'Nome do webhook é obrigatório.').max(120).trim(),
+  descricao: z.string().max(300).trim().optional().default(''),
+  direcao: z.enum(['entrada', 'saida']).default('entrada'),
+  url: z.string().max(512).trim().optional().default(''),
+  eventos: z.array(z.string().min(1).max(80)).max(20).optional().default(['ticket.created']),
+}).strict();
+
+export const TenantWebhookUpdateSchema = z.object({
+  nome: z.string().min(2).max(120).trim().optional(),
+  descricao: z.string().max(300).trim().optional(),
+  url: z.string().max(512).trim().optional(),
+  ativo: z.boolean().optional(),
+  eventos: z.array(z.string().min(1).max(80)).max(20).optional(),
+}).strict();
+
+export const TenantPluginCreateSchema = z.object({
+  tenant_id: z.string().min(1).max(128).default('global'),
+  nome: z.string().min(2, 'Nome do plugin é obrigatório.').max(120).trim(),
+  tipo: z.enum(['webhook_connector', 'google_sheets', 'whatsapp_gateway', 'crm_sync', 'custom_api']).default('custom_api'),
+  descricao: z.string().max(300).trim().optional().default(''),
+  endpoint_url: z.string().max(512).trim().optional().default(''),
+  versao: z.string().min(1).max(32).trim().optional().default('1.0.0'),
+  config_publica: z.record(z.string(), z.any()).optional().default({}),
+}).strict();
+
+export const TenantPluginUpdateSchema = z.object({
+  nome: z.string().min(2).max(120).trim().optional(),
+  descricao: z.string().max(300).trim().optional(),
+  endpoint_url: z.string().max(512).trim().optional(),
+  versao: z.string().min(1).max(32).trim().optional(),
+  ativo: z.boolean().optional(),
+  config_publica: z.record(z.string(), z.any()).optional(),
+}).strict();
+
+export const WorkflowVersionCreateSchema = z.object({
+  n8n_workflow: N8nWorkflowDefinitionSchema,
+  n8n_webhook_url: z.string().max(512).trim().optional(),
+  label: z.string().min(1).max(120).trim(),
+  is_draft: z.boolean().optional().default(true),
 }).strict();
 
 export const SupportAiSandboxTestSchema = z.object({

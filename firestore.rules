@@ -397,6 +397,26 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
+    match /ai_agent_secrets/{id} {
+      allow read, write: if false; // Server-side AES-256-GCM encrypted API keys only
+    }
+
+    match /support_ai_webhooks/{id} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /support_ai_webhook_secrets/{id} {
+      allow read, write: if false; // Server-side HMAC hashes & encrypted secrets only
+    }
+
+    match /support_ai_plugins/{id} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /support_ai_workflow_versions/{id} {
+      allow read, write: if isSuperAdmin();
+    }
+
     // ========================================================================
     // 5.5 SUPPORT DISTRIBUTION RULES (FASE 5)
     // All reads/writes are gated through Express backend (/api/superadmin/assistant/distribution/*)

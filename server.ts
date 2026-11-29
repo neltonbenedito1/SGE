@@ -23,6 +23,7 @@ import {
   requireAuth,
   optionalAuth,
   requireRole,
+  forbidAssistantRole,
   requireSameTenant,
   getFirebaseAdminInstance,
   getFirestoreInstance,
@@ -59,6 +60,7 @@ import {
 } from "./server/security/bootstrapManager";
 import { executeOwnershipTransfer } from "./server/services/ownershipTransferService";
 import { registerFaqRoutes } from "./server/routes/faqRoutes";
+import { ensureTenantFaqCatalogSeeded } from "./server/services/faqSeedService";
 import { registerSupportTeamRoutes } from "./server/routes/supportTeamRoutes";
 import { registerSupportTicketRoutes } from "./server/routes/supportTicketRoutes";
 import { registerSupportAiRoutes } from "./server/routes/supportAiRoutes";
@@ -227,6 +229,7 @@ app.use(
       "X-Session-ID",
       "X-Idempotency-Key",
       "X-SGE-Signature",
+      "X-Institution-ID",
       "Accept",
     ],
     credentials: true,
@@ -523,7 +526,7 @@ app.get(
 );
 
 // Telemetria verificada de queries lentas do cliente Firestore (sempre isolada por caller.tenant_id)
-app.post("/api/observability/slow-query", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.post("/api/observability/slow-query", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const caller = req.user!;
     const rawOperation = typeof req.body?.operation === "string" ? req.body.operation.trim() : "";
@@ -547,7 +550,7 @@ app.post("/api/observability/slow-query", requireAuth, async (req: Request, res:
   }
 });
 
-app.get("/api/tenant/quota-status", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.get("/api/tenant/quota-status", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const caller = req.user!;
     const policy = await getTenantEffectiveQuota(caller.tenant_id);
@@ -2406,7 +2409,7 @@ ${text}
 });
 
 // 9.2 Book Synopsis Generation (com modo assíncrono em fila + circuit breaker + cota por plano)
-app.post("/api/biblioteca/generate-synopsis", aiLimiter, requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.post("/api/biblioteca/generate-synopsis", aiLimiter, requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const parseResult = SynopsisSchema.safeParse(req.body);
     if (!parseResult.success) {
@@ -2497,7 +2500,7 @@ const PLAN_PRICING: Record<string, { amount: number; name: string }> = {
   "plano-plus": { amount: 89900, name: "Plano Plus" },
 };
 
-app.post("/api/stripe/create-checkout-session", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.post("/api/stripe/create-checkout-session", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const parseResult = StripeCheckoutSessionSchema.safeParse(req.body);
     if (!parseResult.success) {
@@ -2655,7 +2658,7 @@ app.post("/api/stripe/refund", requireAuth, requireRole(["super_admin"]), async 
 // 11. SIGNED ATTENDANCE QR CODES & DIGITAL BADGES
 // ============================================================================
 
-app.post("/api/presenca/generate-qr", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.post("/api/presenca/generate-qr", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const parseResult = QrAttendanceGenerateSchema.safeParse(req.body);
     const { studentId, matricula, name } = parseResult.success ? parseResult.data : req.body;
@@ -2705,7 +2708,7 @@ app.post("/api/presenca/validate-qr", requireAuth, requireRole(["super_admin", "
 // 12. SIGNED PDF ACCESS & DYNAMIC WATERMARK
 // ============================================================================
 
-app.post("/api/biblioteca/pdf-access", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.post("/api/biblioteca/pdf-access", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const parseResult = PdfAccessRequestSchema.safeParse(req.body);
     if (!parseResult.success) {
@@ -2784,7 +2787,7 @@ const PAGINATED_COLLECTIONS_ALLOWLIST = new Set([
   "planoAulas",
 ]);
 
-app.get("/api/db/paginated/:collection", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.get("/api/db/paginated/:collection", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const colName = String(req.params.collection || "").trim();
     if (!PAGINATED_COLLECTIONS_ALLOWLIST.has(colName)) {
@@ -2857,7 +2860,7 @@ function setCachedAnalyticsSummary(tenantId: string, data: any) {
   });
 }
 
-app.get("/api/analytics/summary", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.get("/api/analytics/summary", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const caller = req.user!;
     const isSuper = caller.role === "super_admin" || caller.role === "superadmin";
@@ -2984,7 +2987,7 @@ app.post("/api/analytics/recompute", requireAuth, requireRole(["super_admin", "a
 // 13B. FILA DE PROCESSAMENTO ASSÍNCRONO & ENDPOINTS DE PROGRESSO (FASE 4)
 // ============================================================================
 
-app.post("/api/jobs", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.post("/api/jobs", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const parseResult = EnqueueJobSchema.safeParse(req.body);
     if (!parseResult.success) {
@@ -3026,7 +3029,7 @@ app.post("/api/jobs", requireAuth, async (req: Request, res: Response): Promise<
   }
 });
 
-app.get("/api/jobs", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.get("/api/jobs", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const caller = req.user!;
     const isSuper = caller.role === "super_admin" || caller.role === "superadmin";
@@ -3045,7 +3048,7 @@ app.get("/api/jobs", requireAuth, async (req: Request, res: Response): Promise<a
   }
 });
 
-app.get("/api/jobs/:id", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.get("/api/jobs/:id", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const caller = req.user!;
     const isSuper = caller.role === "super_admin" || caller.role === "superadmin";
@@ -3062,7 +3065,7 @@ app.get("/api/jobs/:id", requireAuth, async (req: Request, res: Response): Promi
   }
 });
 
-app.get("/api/jobs/:id/stream", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.get("/api/jobs/:id/stream", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   const caller = req.user!;
   const isSuper = caller.role === "super_admin" || caller.role === "superadmin";
   const jobId = String(req.params.id || "").trim();
@@ -3151,7 +3154,7 @@ app.post(
   }
 );
 
-app.post("/api/notifications/bulk", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.post("/api/notifications/bulk", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const parseResult = BulkNotificationSchema.safeParse(req.body);
     if (!parseResult.success) {
@@ -3246,7 +3249,7 @@ app.post(
   }
 );
 
-app.post("/api/reports/export-pdf", requireAuth, async (req: Request, res: Response): Promise<any> => {
+app.post("/api/reports/export-pdf", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const parseResult = PdfExportAsyncSchema.safeParse(req.body);
     if (!parseResult.success) {
@@ -3392,6 +3395,18 @@ async function startServer() {
       statelessSessions: true,
       workerMode: EMBEDDED_WORKER_ENABLED ? "embedded" : "external",
     });
+
+    void ensureTenantFaqCatalogSeeded()
+      .then((res) => {
+        if (res.categoriesCreated > 0 || res.articlesCreated > 0) {
+          logSecurityEvent("INFO", "tenant_faq_catalog_seeded", res);
+        }
+      })
+      .catch((err) => {
+        logSecurityEvent("WARN", "tenant_faq_catalog_seed_failed", {
+          error: err?.message || String(err),
+        });
+      });
   });
 
   // Avaliador periódico de SLO e alertas de degradação (Logs estruturados deduplicados a cada 30s)

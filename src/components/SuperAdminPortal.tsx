@@ -4715,7 +4715,12 @@ export default function SuperAdminPortal({
                       onNavigateSubTab={(tab) => setActiveTab(tab)}
                       showNotification={(msg, type) => showSystemNotification(msg, type || 'info')}
                       supportContext={supportMe}
-                      tenantsList={tenants.map((tn) => ({ id: tn.id, nome: tn.nome }))}
+                      tenantsList={tenants.map((tn) => ({
+                        id: tn.id,
+                        nome: tn.nome,
+                        plano_id: tn.plano_id,
+                        plano_nome: plans.find((p) => p.id === tn.plano_id)?.nome,
+                      }))}
                     />
                   </Suspense>
                 </ModuleErrorBoundary>

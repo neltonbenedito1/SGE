@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { AiProviderId } from './shared/aiModels';
+
 // Super Admin Entities
 export interface SuperUser {
   id: string;
@@ -1317,13 +1319,227 @@ export interface SupportTicketInboxSummary {
 // ============================================================================
 
 export type SupportAiExecutionMode = 'gemini_direct' | 'n8n_webhook' | 'hibrido';
-export type SupportAiModel = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+export type SupportAiModel = string;
+
+export type N8nWorkflowNodeCategory =
+  | 'trigger'
+  | 'logic'
+  | 'ai'
+  | 'knowledge'
+  | 'action'
+  | 'integration'
+  | 'utility';
+
+export type N8nWorkflowNodeType =
+  // Gatilhos
+  | 'ticket_trigger'
+  | 'webhook_trigger'
+  | 'schedule_trigger'
+  | 'form_trigger'
+  | 'email_trigger'
+  | 'manual_trigger'
+  // Lógica
+  | 'if_condition'
+  | 'switch_router'
+  | 'merge_nodes'
+  | 'wait_delay'
+  | 'loop_items'
+  | 'filter_items'
+  // IA
+  | 'ai_agent'
+  | 'gemini_llm'
+  | 'conversation_memory'
+  | 'text_classifier'
+  | 'info_extractor'
+  | 'summarizer'
+  // Conhecimento
+  | 'faq_search'
+  | 'kb_search'
+  | 'vector_search'
+  // Acções
+  | 'respond_user'
+  | 'escalate_human'
+  | 'create_ticket'
+  | 'update_ticket'
+  | 'send_notification'
+  | 'send_email'
+  | 'send_whatsapp_sms'
+  // Integrações
+  | 'webhook_io'
+  | 'http_request'
+  | 'plugin_extension'
+  | 'google_sheets'
+  | 'external_n8n'
+  // Utilitários
+  | 'code_js'
+  | 'edit_fields'
+  | 'format_date'
+  | 'sticky_note';
+
+export type TenantPlanTier = 'basico' | 'pro' | 'enterprise';
+
+export interface N8nWorkflowNode {
+  id: string;
+  type: N8nWorkflowNodeType;
+  name: string;
+  position: { x: number; y: number };
+  parameters: Record<string, any>;
+  disabled?: boolean;
+  continueOnFail?: boolean;
+  retryOnFail?: boolean;
+  maxTries?: number;
+  timeoutMs?: number;
+  notes?: string;
+}
+
+export interface N8nWorkflowConnection {
+  id: string;
+  sourceNodeId: string;
+  sourceOutput: string; // e.g., 'main', 'true', 'false', 'case_0', 'case_1', 'fallback', 'item', 'done'
+  targetNodeId: string;
+  targetInput: string; // e.g., 'main'
+}
+
+export interface N8nWorkflowDefinition {
+  version: number;
+  name: string;
+  active: boolean;
+  triggerMode: 'webhook' | 'ticket' | 'manual' | 'schedule';
+  webhookSlug?: string;
+  nodes: N8nWorkflowNode[];
+  connections: N8nWorkflowConnection[];
+  settings?: {
+    timezone?: string;
+    executionTimeoutSec?: number;
+    saveExecutionLogs?: boolean;
+    errorWorkflowNote?: string;
+  };
+  updated_at?: string;
+  updated_by?: string;
+}
+
+export interface WorkflowValidationIssue {
+  id: string;
+  severity: 'error' | 'warning';
+  code:
+    | 'missing_trigger'
+    | 'multiple_triggers'
+    | 'orphan_node'
+    | 'cycle_detected'
+    | 'if_branch_incomplete'
+    | 'dangling_connection'
+    | 'missing_required_param'
+    | 'empty_workflow';
+  message: string;
+  nodeId?: string;
+  nodeName?: string;
+}
+
+export interface WorkflowValidationResult {
+  valid: boolean;
+  issues: WorkflowValidationIssue[];
+  errorsByNodeId: Record<string, string[]>;
+  stats: {
+    activeTriggers: number;
+    activeActionNodes: number;
+    orphanCount: number;
+    hasCycles: boolean;
+  };
+}
+
+export interface TenantWebhookRecord {
+  id: string;
+  tenant_id: string;
+  nome: string;
+  descricao?: string;
+  direcao: 'entrada' | 'saida';
+  url: string;
+  secret_hint: string;
+  ativo: boolean;
+  eventos: string[];
+  created_at: string;
+  updated_at: string;
+  created_by: string;
+}
+
+export interface TenantWebhookCreatedResult {
+  item: TenantWebhookRecord;
+  secret_once: string;
+}
+
+export interface TenantPluginRecord {
+  id: string;
+  tenant_id: string;
+  nome: string;
+  tipo: 'webhook_connector' | 'google_sheets' | 'whatsapp_gateway' | 'crm_sync' | 'custom_api';
+  descricao?: string;
+  endpoint_url?: string;
+  versao: string;
+  ativo: boolean;
+  config_publica: Record<string, any>;
+  created_at: string;
+  updated_at: string;
+  created_by: string;
+}
+
+export interface WorkflowVersionRecord {
+  id: string;
+  agent_id: string;
+  tenant_id: string;
+  version_number: number;
+  label: string;
+  is_draft: boolean;
+  workflow: N8nWorkflowDefinition;
+  n8n_webhook_url?: string;
+  created_at: string;
+  created_by: string;
+}
+
+export interface WorkflowTenantOption {
+  id: string;
+  nome: string;
+  plano_id?: string;
+  plano_nome?: string;
+}
+
+export interface N8nNodeExecutionTrace {
+  nodeId: string;
+  nodeName: string;
+  nodeType: N8nWorkflowNodeType;
+  status: 'success' | 'error' | 'skipped';
+  startedAt: string;
+  durationMs: number;
+  branchTaken?: string;
+  input?: Record<string, any>;
+  output?: Record<string, any>;
+  error?: string;
+}
+
+export interface N8nWorkflowExecutionResult {
+  executionId: string;
+  workflowName: string;
+  status: 'success' | 'error';
+  startedAt: string;
+  durationMs: number;
+  traces: N8nNodeExecutionTrace[];
+  finalReply?: {
+    resposta: string;
+    confianca: number;
+    escalonar_humano: boolean;
+    motivo_escalonamento?: string;
+    artigos_referenciados?: string[];
+  };
+  error?: string;
+}
 
 export interface SupportAiAgentConfig {
   id: string;
   agent_id: string;
   tenant_id: string;
   modelo: SupportAiModel;
+  provedor?: AiProviderId;
+  api_key_configurada?: boolean;
+  api_key_hint?: string | null;
   modo_execucao: SupportAiExecutionMode;
   prompt_sistema: string;
   personalidade: string;
@@ -1334,6 +1550,8 @@ export interface SupportAiAgentConfig {
   auto_responder_tickets: boolean;
   palavras_chave_escalonamento: string[];
   n8n_webhook_url?: string;
+  n8n_workflow?: N8nWorkflowDefinition | null;
+  n8n_workflow_configurado?: boolean;
   fallback_departamento_id?: string;
   fallback_departamento_nome?: string;
   total_interacoes: number;
@@ -1353,6 +1571,7 @@ export interface SupportAiProviderStatus {
   geminiConfigured: boolean;
   n8nSecretConfigured: boolean;
   defaultModel: SupportAiModel;
+  configuredEnvProviders?: AiProviderId[];
 }
 
 export interface SupportAiFaqReference {
@@ -1373,6 +1592,7 @@ export interface SupportAiSandboxResult {
   motivo_escalonamento?: string;
   artigos_faq_usados: SupportAiFaqReference[];
   latencia_ms: number;
+  workflow_traces?: N8nNodeExecutionTrace[];
 }
 
 export interface SupportAiTicketExecutionResult {

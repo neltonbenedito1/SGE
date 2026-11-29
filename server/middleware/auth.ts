@@ -498,12 +498,27 @@ export async function resolveUserAuthorizationFromFirestore(decoded: any): Promi
       }
     }
 
-    // Check support_agents table when user is support staff (or has no non-support role yet)
+    // Check assistentes & support_agents tables when user is support staff (or has no non-support role yet)
     if (!isActiveSuperAdmin && (resolvedRole === 'suporte' || !resolvedRole || resolvedRole === 'estudante')) {
-      const [supUidSnap, supEmailSnap] = await Promise.all([
+      const [assistUidSnap, assistEmailSnap, supUidSnap, supEmailSnap] = await Promise.all([
+        uid ? db.collection('assistentes').doc(uid).get().catch(() => null) : Promise.resolve(null),
+        email ? db.collection('assistentes').where('email', '==', email).limit(2).get().catch(() => null) : Promise.resolve(null),
         uid ? db.collection('support_agents').where('uid', '==', uid).limit(2).get().catch(() => null) : Promise.resolve(null),
         email ? db.collection('support_agents').where('email', '==', email).limit(2).get().catch(() => null) : Promise.resolve(null),
       ]);
+
+      const assistData = assistUidSnap?.exists
+        ? assistUidSnap.data()
+        : assistEmailSnap && !assistEmailSnap.empty
+        ? assistEmailSnap.docs[0].data()
+        : null;
+
+      if (assistData && assistData.activo === false) {
+        const disErr: any = new Error('A conta de assistente foi desactivada pelo Superadministrador.');
+        disErr.code = 'auth/user-disabled';
+        throw disErr;
+      }
+
       let supAgentData: any = null;
       if (supUidSnap && !supUidSnap.empty) {
         supAgentData = supUidSnap.docs.find((d: any) => d.data()?.tipo !== 'ia')?.data() || supUidSnap.docs[0].data();
@@ -519,6 +534,11 @@ export async function resolveUserAuthorizationFromFirestore(decoded: any): Promi
         resolvedRole = 'suporte';
         resolvedTenant = String(supAgentData.tenant_id || resolvedTenant || 'global');
         mustReset = mustReset || Boolean(supAgentData.must_reset_password);
+      } else if (assistData && assistData.activo !== false) {
+        resolvedRole = 'suporte';
+        resolvedTenant = Array.isArray(assistData.instituicoes) && assistData.instituicoes.length > 0
+          ? String(assistData.instituicoes[0])
+          : 'global';
       }
     }
   } catch (err: any) {
@@ -707,6 +727,21 @@ export function requireRole(allowedRoles: string[]) {
       requestId: req.requestId,
     });
   };
+}
+
+/**
+ * Explicitly blocks support/assistant role from general tenant, billing, library, or admin endpoints.
+ */
+export function forbidAssistantRole(req: Request, res: Response, next: NextFunction): any {
+  const role = req.user?.role;
+  if (role === 'suporte' || role === 'assistente' || role === 'assistente_senior' || role === 'coordenador') {
+    return res.status(403).json({
+      code: 'assistant_forbidden',
+      message: 'Acesso negado: o perfil de assistente não tem acesso a esta área do sistema.',
+      requestId: req.requestId,
+    });
+  }
+  return next();
 }
 
 /**

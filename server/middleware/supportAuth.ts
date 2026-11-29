@@ -53,15 +53,11 @@ export async function resolveSupportContextForUser(user: AuthenticatedUser): Pro
   }
 
   const agent = await resolveSupportAgentByCaller(user.uid, user.email);
-  if (!agent || agent.tipo !== 'humano') {
+  if (!agent || agent.tipo !== 'humano' || agent.estado !== 'activo') {
     return null;
   }
 
-  if (agent.estado !== 'activo') {
-    return null;
-  }
-
-  const permissions = agent.permissoes || getDefaultPermissionsForRole(agent.funcao);
+  const permissions = agent.permissoes || getDefaultPermissionsForRole(agent.funcao || 'assistente');
   const authorizedDepartmentIds = Array.from(
     new Set([agent.departamento_id, ...(agent.departamentos_autorizados || [])].filter(Boolean))
   );
@@ -73,6 +69,15 @@ export async function resolveSupportContextForUser(user: AuthenticatedUser): Pro
     permissions,
     authorizedDepartmentIds,
   };
+}
+
+function hasImpersonationAttempt(req: Request): boolean {
+  return Boolean(
+    req.headers['x-impersonate-user'] ||
+      req.headers['x-impersonate-uid'] ||
+      (req.query && (req.query.impersonate || req.query.impersonateUid)) ||
+      (req.body && typeof req.body === 'object' && (req.body.impersonateUid || req.body.impersonate))
+  );
 }
 
 /**
@@ -96,6 +101,14 @@ export function requireSupportAccess(req: Request, res: Response, next: NextFunc
         res.status(403).json({
           code: 'support_access_denied',
           message: 'Acesso negado. Conta sem vínculo activo na equipa de atendimento.',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (!ctx.isSuperAdmin && hasImpersonationAttempt(req)) {
+        res.status(403).json({
+          code: 'impersonation_forbidden',
+          message: 'Assistentes não possuem permissão para simular ou assumir sessões de outros utilizadores.',
           requestId: req.requestId,
         });
         return;
@@ -146,8 +159,7 @@ export function requireSupportPermission(permissionKey: SupportPermissionBoolean
 
 /**
  * Scope rule: Superadmin sees everything.
- * Support staff only sees tickets assigned to themselves OR within their authorized departments
- * (always honoring tenant isolation unless staff is global).
+ * Support staff only sees tickets assigned to them or within their authorized departments.
  */
 export function canAccessTicketScope(
   ctx: SupportAuthContext,
@@ -156,16 +168,15 @@ export function canAccessTicketScope(
   if (ctx.isSuperAdmin) return true;
   if (!ctx.agent || ctx.agent.estado !== 'activo') return false;
 
-  const staffTenant = ctx.agent.tenant_id || 'global';
+  const agentTenant = ctx.agent.tenant_id || 'global';
   const ticketTenant = ticket.tenant_id || 'global';
-  if (staffTenant !== 'global' && ticketTenant !== staffTenant) {
+  if (agentTenant !== 'global' && ticketTenant !== agentTenant) {
     return false;
   }
 
-  if (ticket.responsavel_id && ticket.responsavel_id === ctx.agent.id) {
+  if (ticket.responsavel_id && (ticket.responsavel_id === ctx.agent.id || ticket.responsavel_id === ctx.caller.uid)) {
     return true;
   }
-
   if (ticket.departamento_id && ctx.authorizedDepartmentIds.includes(ticket.departamento_id)) {
     return true;
   }
@@ -184,3 +195,4 @@ export function canAccessHistoryForAgent(ctx: SupportAuthContext, targetAgentId:
   if (ctx.permissions.historico_escopo === 'todos') return true;
   return ctx.agent.id === targetAgentId;
 }
+
