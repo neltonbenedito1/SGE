@@ -472,3 +472,28 @@ export function saveLastScrollPosition(scrollTop: number) {
 export function getLastScrollPosition(): number {
   return Number(getCookie('last_scroll')) || 0;
 }
+
+/**
+ * Clears session, navigation, scroll, and draft state so switching accounts
+ * always starts cleanly on the new account's home screen without stale tabs.
+ */
+export function clearAuthNavigationState() {
+  const keysToClear = [
+    'user_session',
+    'last_module',
+    'last_scroll',
+    'last_action',
+    'sysedu_current_view',
+    'sysedu_filters',
+    'sysedu_session_id',
+    'sysedu_csrf_token',
+  ];
+  keysToClear.forEach((k) => deleteCookie(k));
+  try {
+    keysToClear.forEach((k) => {
+      localStorage.removeItem(k);
+      sessionStorage.removeItem(k);
+    });
+  } catch {}
+}
+

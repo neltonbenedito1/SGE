@@ -33,9 +33,14 @@ import type {
 interface UserSupportPortalProps {
   tipoInstituicao?: TipoInstituicao;
   showNotification?: (message: string, type?: 'sucesso' | 'erro' | 'info') => void;
+  sandboxTenantId?: string;
 }
 
-async function buildPortalHeaders(includeJson = false, idempotencyKey?: string): Promise<Record<string, string>> {
+async function buildPortalHeaders(
+  includeJson = false,
+  idempotencyKey?: string,
+  sandboxTenantId?: string
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   if (includeJson) headers['Content-Type'] = 'application/json';
   const csrfToken = getCookie('sysedu_csrf_token') || localStorage.getItem('sysedu_csrf_token') || '';
@@ -43,6 +48,7 @@ async function buildPortalHeaders(includeJson = false, idempotencyKey?: string):
   if (csrfToken) headers['x-csrf-token'] = csrfToken;
   if (sessId) headers['x-session-id'] = sessId;
   if (idempotencyKey) headers['x-idempotency-key'] = idempotencyKey;
+  if (sandboxTenantId) headers['x-sandbox-tenant-id'] = sandboxTenantId;
 
   if (auth.currentUser) {
     try {
@@ -82,6 +88,7 @@ function getTicketStatusClasses(status: SupportTicketStatus): string {
 export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
   tipoInstituicao,
   showNotification,
+  sandboxTenantId,
 }) => {
   const { t } = useTranslation('common');
   const features = useInstitutionFeatures(tipoInstituicao);
@@ -138,14 +145,14 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
 
   const loadMeta = useCallback(async () => {
     try {
-      const headers = await buildPortalHeaders(false);
+      const headers = await buildPortalHeaders(false, undefined, sandboxTenantId);
       const res = await fetch('/api/support/meta', { headers, credentials: 'include' });
       if (!res.ok) return;
       const data = await res.json();
       setDepartments(Array.isArray(data.departments) ? data.departments : []);
       setCategories(Array.isArray(data.categories) ? data.categories : ['Geral']);
     } catch {}
-  }, []);
+  }, [sandboxTenantId]);
 
   const loadTickets = useCallback(
     async (silent = false) => {
@@ -158,7 +165,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
         if (filterEstado !== 'todos') params.set('estado', filterEstado);
         if (searchQuery.trim()) params.set('q', searchQuery.trim());
 
-        const headers = await buildPortalHeaders(false);
+        const headers = await buildPortalHeaders(false, undefined, sandboxTenantId);
         const res = await fetch(`/api/support/tickets?${params.toString()}`, {
           headers,
           credentials: 'include',
@@ -175,13 +182,13 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
         if (!silent) setLoadingList(false);
       }
     },
-    [page, scope, filterEstado, searchQuery]
+    [page, scope, filterEstado, searchQuery, sandboxTenantId]
   );
 
   const loadDetail = useCallback(async (ticketId: string, silent = false) => {
     if (!silent) setLoadingDetail(true);
     try {
-      const headers = await buildPortalHeaders(false);
+      const headers = await buildPortalHeaders(false, undefined, sandboxTenantId);
       const res = await fetch(`/api/support/tickets/${ticketId}`, { headers, credentials: 'include' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Erro ao carregar detalhes do pedido.');
@@ -193,7 +200,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
     } finally {
       if (!silent) setLoadingDetail(false);
     }
-  }, []);
+  }, [sandboxTenantId]);
 
   useEffect(() => {
     void loadMeta();
@@ -250,7 +257,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
     setErrorMsg('');
     try {
       const base64Data = await fileToBase64(file);
-      const headers = await buildPortalHeaders(true);
+      const headers = await buildPortalHeaders(true, undefined, sandboxTenantId);
       const res = await fetch('/api/support/attachments', {
         method: 'POST',
         headers,
@@ -280,7 +287,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
 
   const handleOpenAttachment = async (att: SupportAttachment) => {
     try {
-      const headers = await buildPortalHeaders(false);
+      const headers = await buildPortalHeaders(false, undefined, sandboxTenantId);
       const res = await fetch(att.url, { headers, credentials: 'include' });
       if (!res.ok) throw new Error('Não foi possível abrir o anexo.');
       const blob = await res.blob();
@@ -318,7 +325,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
     setErrorMsg('');
     try {
       const idemKey = `portal_tk_${Date.now()}_${newSubject.trim().slice(0, 12)}`;
-      const headers = await buildPortalHeaders(true, idemKey);
+      const headers = await buildPortalHeaders(true, idemKey, sandboxTenantId);
       const res = await fetch('/api/support/tickets', {
         method: 'POST',
         headers,
@@ -364,7 +371,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
     setErrorMsg('');
     try {
       const idemKey = `portal_msg_${selectedId}_${Date.now()}`;
-      const headers = await buildPortalHeaders(true, idemKey);
+      const headers = await buildPortalHeaders(true, idemKey, sandboxTenantId);
       const res = await fetch(`/api/support/tickets/${selectedId}/messages`, {
         method: 'POST',
         headers,
@@ -391,7 +398,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
     if (!selectedId) return;
     setErrorMsg('');
     try {
-      const headers = await buildPortalHeaders(true);
+      const headers = await buildPortalHeaders(true, undefined, sandboxTenantId);
       const res = await fetch(`/api/support/tickets/${selectedId}/reopen`, {
         method: 'PATCH',
         headers,
@@ -413,7 +420,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
     setSubmittingRating(true);
     setErrorMsg('');
     try {
-      const headers = await buildPortalHeaders(true);
+      const headers = await buildPortalHeaders(true, undefined, sandboxTenantId);
       const res = await fetch(`/api/support/tickets/${selectedId}/rating`, {
         method: 'POST',
         headers,

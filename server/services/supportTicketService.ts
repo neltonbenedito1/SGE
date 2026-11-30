@@ -53,6 +53,148 @@ function getActorDisplayName(actor: AuthenticatedUser, fallback = 'Utilizador'):
   return String((actor as any).nome || (actor as any).name || actor.email || fallback);
 }
 
+function isEmailLikeName(value?: string | null, email?: string | null): boolean {
+  const clean = String(value || '').trim();
+  if (!clean) return true;
+  const low = clean.toLowerCase();
+  if (low === 'utilizador' || low === 'usuario' || low === 'usuário' || low === 'sistema') return true;
+  if (clean.includes('@')) return true;
+  if (email && low === String(email).trim().toLowerCase()) return true;
+  return false;
+}
+
+function pickValidNameCandidate(candidates: Array<unknown>, email?: string | null): string | null {
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed && !isEmailLikeName(trimmed, email)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+async function resolveUserDisplayName(
+  db: any,
+  params: { uid?: string | null; email?: string | null; currentName?: string | null }
+): Promise<string> {
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  if (!isEmailLikeName(params.currentName, cleanEmail)) {
+    return String(params.currentName).trim();
+  }
+
+  const uid = String(params.uid || '').trim();
+  try {
+    const queries: Promise<any>[] = [];
+    if (uid) {
+      queries.push(db.collection('users').doc(uid).get().catch(() => null));
+      queries.push(db.collection('superusers').doc(uid).get().catch(() => null));
+      queries.push(db.collection(AGENTS_COL).where('uid', '==', uid).limit(2).get().catch(() => null));
+    } else {
+      queries.push(Promise.resolve(null), Promise.resolve(null), Promise.resolve(null));
+    }
+
+    if (cleanEmail) {
+      queries.push(db.collection('users').where('email', '==', cleanEmail).limit(3).get().catch(() => null));
+      queries.push(db.collection(AGENTS_COL).where('email', '==', cleanEmail).limit(3).get().catch(() => null));
+      queries.push(db.collection('superusers').where('email', '==', cleanEmail).limit(3).get().catch(() => null));
+      queries.push(db.collection(TENANTS_COL).where('email_admin', '==', cleanEmail).limit(2).get().catch(() => null));
+    } else {
+      queries.push(Promise.resolve(null), Promise.resolve(null), Promise.resolve(null), Promise.resolve(null));
+    }
+
+    const [
+      userByIdSnap,
+      superByIdSnap,
+      agentByUidSnap,
+      userByEmailSnap,
+      agentByEmailSnap,
+      superByEmailSnap,
+      tenantByAdminEmailSnap,
+    ] = await Promise.all(queries);
+
+    const candidates: unknown[] = [];
+    if (userByIdSnap?.exists) {
+      const d = userByIdSnap.data() || {};
+      candidates.push(d.nome, d.name, d.displayName, d.fullName);
+    }
+    if (userByEmailSnap && !userByEmailSnap.empty) {
+      for (const docSnap of userByEmailSnap.docs) {
+        const d = docSnap.data() || {};
+        candidates.push(d.nome, d.name, d.displayName, d.fullName);
+      }
+    }
+    if (agentByUidSnap && !agentByUidSnap.empty) {
+      for (const docSnap of agentByUidSnap.docs) {
+        const d = docSnap.data() || {};
+        candidates.push(d.nome, d.name);
+      }
+    }
+    if (agentByEmailSnap && !agentByEmailSnap.empty) {
+      for (const docSnap of agentByEmailSnap.docs) {
+        const d = docSnap.data() || {};
+        candidates.push(d.nome, d.name);
+      }
+    }
+    if (superByIdSnap?.exists) {
+      const d = superByIdSnap.data() || {};
+      candidates.push(d.nome, d.name, d.displayName);
+    }
+    if (superByEmailSnap && !superByEmailSnap.empty) {
+      for (const docSnap of superByEmailSnap.docs) {
+        const d = docSnap.data() || {};
+        candidates.push(d.nome, d.name, d.displayName);
+      }
+    }
+    if (tenantByAdminEmailSnap && !tenantByAdminEmailSnap.empty) {
+      for (const docSnap of tenantByAdminEmailSnap.docs) {
+        const d = docSnap.data() || {};
+        candidates.push(d.diretor_responsavel, d.nome ? `Admin · ${d.nome}` : undefined);
+      }
+    }
+
+    const found = pickValidNameCandidate(candidates, cleanEmail);
+    if (found) return found;
+  } catch {}
+
+  if (params.currentName && String(params.currentName).trim() && !String(params.currentName).includes('@')) {
+    return String(params.currentName).trim();
+  }
+  return 'Utilizador';
+}
+
+async function hydrateTicketRequesterNames(db: any, tickets: SupportTicket[]): Promise<void> {
+  const needsLookup = tickets.filter((t) => isEmailLikeName(t.solicitante_nome, t.solicitante_email));
+  if (needsLookup.length === 0) return;
+
+  const cache = new Map<string, string>();
+  const uniquePairs = new Map<string, { uid: string; email: string; currentName: string }>();
+  for (const t of needsLookup) {
+    const uid = String(t.solicitante_id || '').trim();
+    const email = String(t.solicitante_email || '').trim().toLowerCase();
+    const key = `${uid}::${email}`;
+    if (!uniquePairs.has(key)) {
+      uniquePairs.set(key, { uid, email, currentName: t.solicitante_nome });
+    }
+  }
+
+  await Promise.all(
+    Array.from(uniquePairs.entries()).map(async ([key, info]) => {
+      const resolved = await resolveUserDisplayName(db, info);
+      cache.set(key, resolved);
+    })
+  );
+
+  for (const t of needsLookup) {
+    const uid = String(t.solicitante_id || '').trim();
+    const email = String(t.solicitante_email || '').trim().toLowerCase();
+    const resolved = cache.get(`${uid}::${email}`);
+    if (resolved && !isEmailLikeName(resolved, email)) {
+      t.solicitante_nome = resolved;
+    }
+  }
+}
+
 function normalizeText(value: string): string {
   return String(value || '')
     .normalize('NFD')
@@ -534,6 +676,7 @@ export async function createSupportTicket(
   let responsavelNome: string | null = null;
   let responsavelTipo: 'humano' | 'ia' | null = null;
   let assigneeUid: string | null = null;
+  let assigneeEmail = '';
 
   if (input.responsavel_id) {
     const agentSnap = await db.collection(AGENTS_COL).doc(input.responsavel_id).get();
@@ -548,6 +691,7 @@ export async function createSupportTicket(
     responsavelNome = String(agentData.nome || agentData.email || '');
     responsavelTipo = agentData.tipo === 'ia' ? 'ia' : 'humano';
     assigneeUid = agentData.uid ? String(agentData.uid) : null;
+    assigneeEmail = agentData.email ? String(agentData.email).toLowerCase() : '';
   }
 
   const nowDate = new Date();
@@ -560,8 +704,12 @@ export async function createSupportTicket(
   const canal = input.canal || 'portal';
   const isStaffOpening = canal === 'superadmin';
   const solicitanteId = input.solicitante_id || actor.uid;
-  const solicitanteNome = input.solicitante_nome || getActorDisplayName(actor, 'Utilizador');
   const solicitanteEmail = input.solicitante_email || actor.email || '';
+  const solicitanteNome = await resolveUserDisplayName(db, {
+    uid: solicitanteId,
+    email: solicitanteEmail,
+    currentName: input.solicitante_nome || getActorDisplayName(actor, ''),
+  });
   const initialSenderType: SupportSenderType = isStaffOpening ? 'funcionario' : 'utilizador';
   const initialEstado: SupportTicketStatus = responsavelId ? 'em_atendimento' : 'aberto';
 
@@ -682,10 +830,12 @@ export async function createSupportTicket(
       linkTab: 'assistant_tickets',
     });
   }
-  if (assigneeUid && assigneeUid !== actor.uid) {
+  const staffTargetId = responsavelTipo === 'humano' ? assigneeUid || responsavelId : assigneeUid;
+  if (staffTargetId && staffTargetId !== actor.uid) {
     await createSupportNotification({
       tenantId: 'global',
-      destinatarioId: assigneeUid,
+      destinatarioId: staffTargetId,
+      destinatarioEmail: assigneeEmail,
       destinatarioRole: 'suporte',
       titulo: `Novo ticket atribuído (${codigo})`,
       mensagem: `A solicitação "${ticketDoc.assunto}" foi atribuída a si.`,
@@ -787,6 +937,8 @@ export async function listSupportTicketsForAdmin(
       if (t.sem_resposta_alerta) summary.semResposta++;
     }
   }
+
+  await hydrateTicketRequesterNames(db, accessible);
 
   const qNorm = normalizeText(filters?.q || '');
   const startMs = filters?.data_inicio ? new Date(filters.data_inicio).getTime() : NaN;
@@ -916,9 +1068,11 @@ export async function listPortalTicketsForUser(
   const total = rows.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const offset = (page - 1) * pageSize;
+  const paged = rows.slice(offset, offset + pageSize);
+  await hydrateTicketRequesterNames(db, paged);
 
   return {
-    items: rows.slice(offset, offset + pageSize),
+    items: paged,
     total,
     page,
     pageSize,
@@ -960,6 +1114,8 @@ export async function getSupportTicketDetail(params: {
     }
   }
 
+  await hydrateTicketRequesterNames(db, [ticket]);
+
   const [msgSnap, assignSnap, eventSnap, ratingSnap] = await Promise.all([
     db.collection(MESSAGES_COL).where('ticket_id', '==', ticket.id).get(),
     isSupportViewer ? db.collection(ASSIGNMENTS_COL).where('ticket_id', '==', ticket.id).get() : Promise.resolve(null),
@@ -975,14 +1131,19 @@ export async function getSupportTicketDetail(params: {
     if (!isSupportViewer && msgType === 'nota_interna') {
       continue;
     }
+    const remTipo = (raw.remetente_tipo || 'utilizador') as SupportSenderType;
+    let remNome = String(raw.remetente_nome || 'Sistema');
+    if (remTipo === 'utilizador' && isEmailLikeName(remNome, ticket.solicitante_email)) {
+      remNome = ticket.solicitante_nome;
+    }
     messages.push({
       id: d.id,
       ticket_id: String(raw.ticket_id || ticket.id),
       tenant_id: String(raw.tenant_id || ticket.tenant_id),
       remetente_id: String(raw.remetente_id || ''),
-      remetente_nome: String(raw.remetente_nome || 'Sistema'),
+      remetente_nome: remNome,
       remetente_email: isSupportViewer ? raw.remetente_email : undefined,
-      remetente_tipo: (raw.remetente_tipo || 'utilizador') as SupportSenderType,
+      remetente_tipo: remTipo,
       tipo: msgType,
       conteudo: String(raw.conteudo || ''),
       anexos: Array.isArray(raw.anexos) ? raw.anexos : [],
@@ -1101,9 +1262,19 @@ export async function addSupportTicketMessage(params: {
     : 'mensagem';
 
   const senderType: SupportSenderType = isSupportActor ? 'funcionario' : 'utilizador';
-  const senderName =
+  let senderName =
     params.supportContext?.agent?.nome ||
-    getActorDisplayName(params.caller, isSupportActor ? 'Equipa de Suporte' : 'Utilizador');
+    getActorDisplayName(params.caller, isSupportActor ? 'Equipa de Suporte' : '');
+  if (!isSupportActor && isEmailLikeName(senderName, params.caller.email)) {
+    senderName = await resolveUserDisplayName(db, {
+      uid: params.caller.uid,
+      email: params.caller.email,
+      currentName: current.solicitante_nome,
+    });
+  }
+  if (!senderName) {
+    senderName = isSupportActor ? 'Equipa de Suporte' : 'Utilizador';
+  }
 
   const nowIso = new Date().toISOString();
   const msgRef = db.collection(MESSAGES_COL).doc();
@@ -1187,17 +1358,21 @@ export async function addSupportTicketMessage(params: {
       });
     } else if (!isSupportActor) {
       let targetNotifUid = 'super_admin';
+      let targetNotifEmail = '';
       let targetRole = 'super_admin';
-      if (updatedTicket.responsavel_id) {
+      if (updatedTicket.responsavel_id && updatedTicket.responsavel_tipo === 'humano') {
         const agSnap = await db.collection(AGENTS_COL).doc(updatedTicket.responsavel_id).get();
-        if (agSnap.exists && agSnap.data()?.uid) {
-          targetNotifUid = String(agSnap.data()!.uid);
+        if (agSnap.exists) {
+          const agData = agSnap.data() || {};
+          targetNotifUid = String(agData.uid || updatedTicket.responsavel_id);
+          targetNotifEmail = String(agData.email || '').toLowerCase();
           targetRole = 'suporte';
         }
       }
       await createSupportNotification({
         tenantId: 'global',
         destinatarioId: targetNotifUid,
+        destinatarioEmail: targetNotifEmail,
         destinatarioRole: targetRole,
         titulo: `Nova resposta do utilizador (${current.codigo})`,
         mensagem: `${senderName} enviou uma nova mensagem em "${current.assunto}".`,
@@ -1278,6 +1453,7 @@ export async function transferSupportTicket(params: {
   let nextAgentName: string | null = null;
   let nextAgentType: 'humano' | 'ia' | null = null;
   let nextAgentUid: string | null = null;
+  let nextAgentEmail = '';
 
   if (params.responsavel_id && params.responsavel_id.trim()) {
     const agSnap = await db.collection(AGENTS_COL).doc(params.responsavel_id.trim()).get();
@@ -1292,6 +1468,7 @@ export async function transferSupportTicket(params: {
     nextAgentName = String(ag.nome || ag.email || '');
     nextAgentType = ag.tipo === 'ia' ? 'ia' : 'humano';
     nextAgentUid = ag.uid ? String(ag.uid) : null;
+    nextAgentEmail = ag.email ? String(ag.email).toLowerCase() : '';
   }
 
   const nowIso = new Date().toISOString();
@@ -1393,10 +1570,12 @@ export async function transferSupportTicket(params: {
     nextAgentId ? recalculateSupportAgentLoad(nextAgentId) : Promise.resolve(),
   ]);
 
-  if (nextAgentUid && nextAgentUid !== params.ctx.caller.uid) {
+  const transferTargetId = nextAgentType === 'humano' ? nextAgentUid || nextAgentId : nextAgentUid;
+  if (transferTargetId && transferTargetId !== params.ctx.caller.uid) {
     await createSupportNotification({
       tenantId: 'global',
-      destinatarioId: nextAgentUid,
+      destinatarioId: transferTargetId,
+      destinatarioEmail: nextAgentEmail,
       destinatarioRole: 'suporte',
       titulo: `Ticket transferido para si (${current.codigo})`,
       mensagem: `${actorName} transferiu a solicitação "${current.assunto}" para a sua responsabilidade.`,
@@ -1563,16 +1742,39 @@ export async function updateSupportTicketStatus(params: {
       linkTab: 'support_portal',
     });
   } else if (!isSupportActor && params.estado === 'reaberto') {
+    const reopenedActor = await resolveUserDisplayName(db, {
+      uid: params.caller.uid,
+      email: params.caller.email,
+      currentName: current.solicitante_nome,
+    });
     await createSupportNotification({
       tenantId: 'global',
       destinatarioId: 'super_admin',
       destinatarioRole: 'super_admin',
       titulo: `Pedido reaberto (${current.codigo})`,
-      mensagem: `${actorName} reabriu o pedido "${current.assunto}".`,
+      mensagem: `${reopenedActor} reabriu o pedido "${current.assunto}".`,
       tipo: 'aviso',
       ticketId: current.id,
       linkTab: 'assistant_tickets',
     });
+    if (current.responsavel_id && current.responsavel_tipo === 'humano') {
+      const agSnap = await db.collection(AGENTS_COL).doc(current.responsavel_id).get().catch(() => null);
+      const agData = agSnap?.exists ? agSnap.data() || {} : {};
+      const staffUid = String(agData.uid || current.responsavel_id);
+      if (staffUid && staffUid !== params.caller.uid) {
+        await createSupportNotification({
+          tenantId: 'global',
+          destinatarioId: staffUid,
+          destinatarioEmail: String(agData.email || '').toLowerCase(),
+          destinatarioRole: 'suporte',
+          titulo: `Pedido reaberto (${current.codigo})`,
+          mensagem: `${reopenedActor} reabriu o pedido "${current.assunto}".`,
+          tipo: 'aviso',
+          ticketId: current.id,
+          linkTab: 'assistant_tickets',
+        });
+      }
+    }
   }
 
   const updatedSnap = await ticketRef.get();

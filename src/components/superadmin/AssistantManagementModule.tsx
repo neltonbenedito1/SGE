@@ -56,6 +56,12 @@ export type AssistantSubTab =
 
 export interface SupportContextSnapshot {
   isSuperAdmin: boolean;
+  user?: {
+    uid?: string;
+    email?: string;
+    nome?: string;
+    role?: string;
+  };
   agent: SupportAgent | null;
   permissions: SupportPermissionSet;
   authorizedDepartmentIds: string[];
@@ -441,6 +447,25 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
       fetchDepartments();
     }
   }, [activeSubTab, teamTab, fetchOverview, fetchDepartments, fetchStaff, fetchAllStaffForMatrix]);
+
+  useEffect(() => {
+    const onRefresh = () => {
+      void fetchMeContext();
+      void fetchDepartments();
+      if (activeSubTab === 'assistant_overview') {
+        void fetchOverview();
+      } else if (activeSubTab === 'assistant_team') {
+        void fetchOverview();
+        if (teamTab === 'staff') {
+          void fetchStaff();
+        } else if (teamTab === 'permissions') {
+          void fetchAllStaffForMatrix();
+        }
+      }
+    };
+    window.addEventListener('sge-refresh-support', onRefresh);
+    return () => window.removeEventListener('sge-refresh-support', onRefresh);
+  }, [activeSubTab, teamTab, fetchMeContext, fetchDepartments, fetchOverview, fetchStaff, fetchAllStaffForMatrix]);
 
   useEffect(() => {
     if (activeSubTab === 'assistant_team' && teamTab === 'permissions' && matrixAgentId && canManageTeam) {

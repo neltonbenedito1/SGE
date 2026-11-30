@@ -345,6 +345,8 @@ interface TenantPortalProps {
   onChangeTheme?: (theme: string) => void;
   systemLang?: string;
   onChangeLanguage?: (lang: string) => void;
+  sandboxMode?: boolean;
+  sandboxInstitutionType?: TipoInstituicao;
 }
 
 import {
@@ -357,10 +359,48 @@ import {
   saveSettingIfAllowed,
   getUserSessionCookie
 } from '../lib/cookies';
+import { normalizeTenantTab, VALID_TENANT_TABS } from '../lib/portalNavigation';
 const CookiePolicyModal = lazyWithRetry(() => import('./CookiePolicyModal').then(m => ({ default: m.CookiePolicyModal })), 'cookie-policy-modal');
 import { SessionStateService, useDebouncedScroll } from '../lib/userState';
 import { useUnsavedChangesGuard } from '../lib/useUnsavedChangesGuard';
 import { User as UserIcon } from 'lucide-react';
+
+const SANDBOX_UNIVERSAL_PLAN: Plano = {
+  id: 'plano-universal-sandbox',
+  nome: 'Plano Universal (RWD Total)',
+  descricao: 'Acesso completo a todos os módulos e permissões para testes funcionais.',
+  preco: 0,
+  periodicidade: 'mensal',
+  modulos_permitidos: [
+    'provincias',
+    'escolas',
+    'docentes',
+    'estudantes',
+    'turmas',
+    'pauta',
+    'calendario',
+    'pautageral',
+    'disciplinas',
+    'classes_escolares',
+    'configuracao',
+    'processo',
+    'analytics',
+    'logs',
+    'biblioteca',
+    'atividades',
+    'plano_aulas',
+    'assiduidade',
+  ],
+  limits: {
+    max_escolas: 99999,
+    max_docentes: 99999,
+    max_estudantes: 99999,
+    max_turmas: 99999,
+    max_disciplinas: 99999,
+    max_classes: 99999,
+    max_usuarios: 99999,
+  },
+};
 
 function getSavedFormDraft<T>(key: string, defaultValue: T): T {
   const saved = getCookie(key);
@@ -416,9 +456,22 @@ const DEFAULT_MODULO_ACESSOS: Record<string, { habilitado: boolean; funcionalida
   assiduidade: { habilitado: true, funcionalidades: { visualizar: true, criar: true, editar: true, excluir: true, validar_presencas: true } },
 };
 
-export default function TenantPortal({ currentTenantId, currentUserRole, currentUserEmail, onLogout, activeTheme, onChangeTheme, systemLang = 'pt', onChangeLanguage }: TenantPortalProps) {
+export default function TenantPortal({
+  currentTenantId,
+  currentUserRole,
+  currentUserEmail,
+  onLogout,
+  activeTheme,
+  onChangeTheme,
+  systemLang = 'pt',
+  onChangeLanguage,
+  sandboxMode = false,
+  sandboxInstitutionType,
+}: TenantPortalProps) {
   const { t } = useLanguage();
-  const [activeTab, setActiveTab] = useState<string>(() => getLastModule() || 'dashboard');
+  const [activeTab, setActiveTab] = useState<string>(() =>
+    sandboxMode ? 'dashboard' : normalizeTenantTab(getLastModule())
+  );
   const [calendarSubTab, setCalendarSubTab] = useState<'grade' | 'ferias' | 'feriados' | 'exames'>('grade');
   const [isFormDirty, setIsFormDirty] = useState(false);
   const [isCookiePolicyOpen, setIsCookiePolicyOpen] = useState(false);
@@ -427,14 +480,20 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
   const { showConfirmModal, guardAction, confirmLeave, cancelLeave } = useUnsavedChangesGuard(isFormDirty);
 
   useEffect(() => {
-    saveLastModule(activeTab);
-  }, [activeTab]);
+    if (!VALID_TENANT_TABS.has(activeTab)) {
+      setActiveTab('dashboard');
+      return;
+    }
+    if (!sandboxMode) {
+      saveLastModule(activeTab);
+    }
+  }, [activeTab, sandboxMode]);
 
   useEffect(() => {
     const handleCmdNav = (e: Event) => {
       const customEvent = e as CustomEvent;
       if (customEvent.detail && customEvent.detail.tab) {
-        setActiveTab(customEvent.detail.tab);
+        setActiveTab(normalizeTenantTab(customEvent.detail.tab));
       }
     };
     window.addEventListener('sge-navigate-tenant', handleCmdNav);
@@ -481,8 +540,9 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Save & Restore scroll position cookies
+  // Save & Restore scroll position cookies (disabled in isolated sandboxMode)
   useEffect(() => {
+    if (sandboxMode) return;
     const mainContent = document.getElementById('main_content_area');
     if (!mainContent) return;
 
@@ -493,9 +553,10 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
       }, 150);
       return () => clearTimeout(timer);
     }
-  }, [activeTab]);
+  }, [activeTab, sandboxMode]);
 
   useEffect(() => {
+    if (sandboxMode) return;
     const mainContent = document.getElementById('main_content_area');
     if (!mainContent) return;
 
@@ -505,7 +566,7 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
 
     mainContent.addEventListener('scroll', handleScroll);
     return () => mainContent.removeEventListener('scroll', handleScroll);
-  }, []);
+  }, [sandboxMode]);
 
   // Responsive / OS-specific rendering helper styles
   const getOSCardClass = () => {
@@ -573,9 +634,12 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
   const [rawInscricoes, setInscricoes] = useState<InscricaoCadeira[]>([]);
   const [selectedProcessoStudent, setSelectedProcessoStudent] = useState<Estudante | null>(null);
   const [activeClassesSubTab, setActiveClassesSubTab] = useState<'classes' | 'cursos'>('classes');
-  const institutionFeatures = useInstitutionFeatures(tenant?.tipoInstituicao);
-  const institutionConfig = getInstitutionConfig(tenant?.tipoInstituicao);
-  const tipoInst = (tenant?.tipoInstituicao || 'escola').toLowerCase();
+  const effectiveTipoInstituicao = sandboxMode
+    ? (sandboxInstitutionType || tenant?.tipoInstituicao || 'global')
+    : tenant?.tipoInstituicao;
+  const institutionFeatures = useInstitutionFeatures(effectiveTipoInstituicao);
+  const institutionConfig = getInstitutionConfig(effectiveTipoInstituicao);
+  const tipoInst = (effectiveTipoInstituicao || 'escola').toLowerCase();
   const isUniversidade = tipoInst === 'universidade';
   const isInstituto = tipoInst === 'instituto';
   const isHigherOrTech = isHigherOrTechInstitution(tipoInst);
@@ -995,6 +1059,7 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
 
   // Load and restore form drafts and scroll position from Firestore user record (hybrid strategy)
   useEffect(() => {
+    if (sandboxMode) return;
     if (loggedInUser?.id) {
       SessionStateService.loadUserPreferences(loggedInUser.id).then((prefs) => {
         if (prefs.drafts) {
@@ -1018,7 +1083,7 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
         }
       }).catch(err => console.warn("[TenantPortal] Error restoring preferences and drafts:", err));
     }
-  }, [loggedInUser?.id]);
+  }, [loggedInUser?.id, sandboxMode]);
 
   // Computed Filtered Lists based on role
   const isDocente = currentUserRole === 'docente' || loggedInUser?.tipo === 'docente';
@@ -4800,7 +4865,35 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
         },
       });
 
-      if (tData) {
+      if (sandboxMode) {
+        const effectiveSandboxTenant: Tenant = tData
+          ? {
+              ...tData,
+              id: currentTenantId,
+              tipoInstituicao: sandboxInstitutionType || tData.tipoInstituicao || 'global',
+              status: 'ativo',
+              is_sandbox: true,
+            }
+          : {
+              id: currentTenantId,
+              nome: 'Ambiente de Teste Universal',
+              slug: currentTenantId,
+              plano_id: 'plano-universal-sandbox',
+              status: 'ativo',
+              data_vencimento: '2099-12-31',
+              data_renovacao: '2099-12-31',
+              created_at: new Date().toISOString(),
+              email_admin: currentUserEmail || 'suporte@sysedu.mz',
+              telefone: '+258 84 000 0000',
+              endereco: 'Ambiente de Teste Isolado',
+              tipoInstituicao: sandboxInstitutionType || 'global',
+              ai_translation_enabled: true,
+              assiduidadeAtiva: true,
+              is_sandbox: true,
+            };
+        setTenant(effectiveSandboxTenant);
+        setPlan(SANDBOX_UNIVERSAL_PLAN);
+      } else if (tData) {
         setTenant(tData);
 
         // Auto trigger default language if set and different from current systemLang
@@ -5016,6 +5109,26 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
 
       if (configDocObj) {
         setConfig(configDocObj);
+      } else {
+        setConfig({
+          id: `config_${currentTenantId}`,
+          tenant_id: currentTenantId,
+          nome_instituicao: tData?.nome || 'Instituição Escolar',
+          logo_url: '',
+          endereco: tData?.endereco || 'Moçambique',
+          contacto: tData?.telefone || '',
+          ano_letivo_atual: `${new Date().getFullYear()}`,
+          escala_avaliacao: '0-20',
+          notificacoes_email: true,
+          moeda_padrao: 'MZN',
+          pautas_num_avaliacoes: 2,
+          pautas_tipo_periodo: 'Trimestral',
+          pautas_metodo_calculo: 'Aritmética',
+          pautas_peso_provas: 60,
+          pautas_peso_trabalhos: 40,
+          pautas_nota_aprovacao: 10,
+          pautas_nota_admissao: 10,
+        });
       }
 
       setClassesEscolares(dedupeById(escClsList));
@@ -5823,6 +5936,7 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
   };
 
   function hasPermission(moduleKey: string, featureKey?: 'visualizar' | 'criar' | 'editar' | 'excluir' | 'aprovar' | 'exportar'): boolean {
+    if (sandboxMode) return true;
     let normalizedKey = moduleKey;
     if (moduleKey === 'classes') normalizedKey = 'classes_escolares';
     if (moduleKey === 'utilizadores' || moduleKey === 'usuarios') normalizedKey = 'usuarios';
@@ -6158,6 +6272,7 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
 
   // Restore scroll position
   useEffect(() => {
+    if (sandboxMode) return;
     const lastScroll = getLastScrollPosition();
     if (lastScroll > 0) {
       const timer = setTimeout(() => {
@@ -6165,36 +6280,39 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
       }, 700);
       return () => clearTimeout(timer);
     }
-  }, []);
+  }, [sandboxMode]);
 
   // Save scroll position
   useEffect(() => {
+    if (sandboxMode) return;
     const handleScroll = () => {
       saveLastScrollPosition(window.scrollY);
     };
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
+  }, [sandboxMode]);
 
   // Track last accessed module
   useEffect(() => {
+    if (sandboxMode) return;
     if (activeTab) {
       saveLastModule(activeTab);
       saveLastAction(`Acedeu ao módulo: ${activeTab}`);
     }
-  }, [activeTab]);
+  }, [activeTab, sandboxMode]);
 
   // Restore last accessed module on startup
   useEffect(() => {
-    const lastModule = getLastModule();
+    if (sandboxMode) return;
+    const lastModule = normalizeTenantTab(getLastModule());
     if (lastModule && lastModule !== 'dashboard') {
       setActiveTab(lastModule);
     }
-  }, []);
+  }, [sandboxMode]);
 
   useEffect(() => {
-    loadTenantContext();
-  }, [currentTenantId]);
+    loadTenantContext(Boolean(sandboxMode));
+  }, [currentTenantId, sandboxInstitutionType, sandboxMode]);
 
   // Sync Global Permissions / Categories in real time
   useEffect(() => {
@@ -6561,6 +6679,7 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
     entityType: 'max_escolas' | 'max_docentes' | 'max_estudantes' | 'max_turmas' | 'max_disciplinas' | 'max_classes' | 'max_usuarios',
     currentCount: number
   ): boolean {
+    if (sandboxMode) return false;
     const rawCountMap = {
       max_escolas: rawSchools.length,
       max_docentes: rawTeachers.length,
@@ -8846,21 +8965,28 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
   if (!hasLoadedOnce) {
     return (
       <SamsungLoadingScreen 
-        title="SysEdu SaaS" 
+        title={sandboxMode ? "Ambiente de Teste" : "SysEdu SaaS"} 
         subtitle="A carregar a base de dados institucional e utilizador..." 
-        fullScreen={true} 
+        fullScreen={!sandboxMode} 
       />
     );
   }
 
   return (
-    <div id="tenant_client_portal" className="bg-slate-50 min-h-screen flex flex-col md:flex-row relative">
+    <div
+      id="tenant_client_portal"
+      className={
+        sandboxMode
+          ? "bg-slate-50 dark:bg-slate-950 h-[calc(100vh-11.5rem)] min-h-[600px] rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col md:flex-row relative overflow-hidden"
+          : "bg-slate-50 min-h-screen flex flex-col md:flex-row relative"
+      }
+    >
       {isSaving && <SamsungLoadingScreen message="Processando solicitações..." />}
       {/* Mobile Drawer Backdrop Overlay */}
       {isMobileMenuOpen && (
         <div 
           onClick={() => setIsMobileMenuOpen(false)}
-          className="md:hidden fixed inset-0 bg-slate-950/60 transition-opacity duration-300 z-40"
+          className={`${sandboxMode ? 'md:hidden absolute' : 'md:hidden fixed'} inset-0 bg-slate-950/60 transition-opacity duration-300 z-40`}
         />
       )}
 
@@ -8985,15 +9111,17 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
       </div>
 
       {/* DESKTOP SIDEBAR CONSTANT WIDTH SPACER */}
-      <div className={`hidden md:block transition-[width] duration-300 ease-in-out shrink-0 ${isExpanded ? 'w-64' : 'w-[72px]'}`} />
+      {!sandboxMode && (
+        <div className={`hidden md:block transition-[width] duration-300 ease-in-out shrink-0 ${isExpanded ? 'w-64' : 'w-[72px]'}`} />
+      )}
 
       {/* SIDEBAR NAVIGATION RAIL */}
       <aside 
         onMouseEnter={() => setIsSidebarHovered(true)}
         onMouseLeave={() => setIsSidebarHovered(false)}
-        className={`fixed top-0 bottom-0 left-0 bg-slate-900 text-white flex flex-col z-[60] pointer-events-auto transition-all duration-300 ease-in-out
+        className={`${sandboxMode ? 'md:relative md:h-full' : 'fixed top-0 bottom-0 left-0'} bg-slate-900 text-white flex flex-col shrink-0 pointer-events-auto transition-all duration-300 ease-in-out
           ${isMobile 
-            ? (isMobileMenuOpen ? 'translate-x-0 w-64 shadow-2xl shadow-slate-950/70 z-[100]' : '-translate-x-full w-64 z-[60] pointer-events-none') 
+            ? (isMobileMenuOpen ? `${sandboxMode ? 'absolute top-0 bottom-0 left-0' : ''} translate-x-0 w-64 shadow-2xl shadow-slate-950/70 z-[100]` : `${sandboxMode ? 'absolute top-0 bottom-0 left-0' : ''} -translate-x-full w-64 z-[60] pointer-events-none`) 
             : 'translate-x-0 md:flex z-[60] ' + (isExpanded ? 'w-64 shadow-2xl shadow-slate-950/50' : 'w-[72px]')}
         `}
       >
@@ -9142,16 +9270,16 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
           {onLogout && (
             isExpanded ? (
               <button 
-                onClick={() => guardAction(onLogout)}
+                onClick={() => (sandboxMode ? onLogout() : guardAction(onLogout))}
                 className="w-full bg-slate-800 hover:bg-rose-950/60 hover:text-rose-200 py-2 rounded-xl font-bold text-center text-slate-300 transition-colors cursor-pointer flex items-center justify-center gap-2 shrink-0"
               >
-                <LogOut className="w-4 h-4" /> Sair da Unidade
+                <LogOut className="w-4 h-4" /> {sandboxMode ? 'Voltar ao Painel' : 'Sair da Unidade'}
               </button>
             ) : (
               <button 
-                onClick={() => guardAction(onLogout)}
+                onClick={() => (sandboxMode ? onLogout() : guardAction(onLogout))}
                 className="p-2 bg-slate-800/50 hover:bg-rose-950/60 hover:text-rose-400 rounded-xl transition-colors cursor-pointer shrink-0"
-                title="Sair da Unidade"
+                title={sandboxMode ? 'Voltar ao Painel' : 'Sair da Unidade'}
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -17773,8 +17901,9 @@ export default function TenantPortal({ currentTenantId, currentUserRole, current
               <ModuleErrorBoundary title="Solicitações de Suporte">
                 <Suspense fallback={<ModuleSkeleton title="A carregar central de atendimento..." />}>
                   <UserSupportPortal
-                    tipoInstituicao={tenant?.tipoInstituicao}
+                    tipoInstituicao={effectiveTipoInstituicao}
                     showNotification={showSystemNotification}
+                    sandboxTenantId={sandboxMode ? currentTenantId : undefined}
                   />
                 </Suspense>
               </ModuleErrorBoundary>

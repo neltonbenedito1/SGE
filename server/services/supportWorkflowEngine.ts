@@ -336,20 +336,26 @@ export async function executeN8nWorkflowGraph(params: {
             faqSnippets: Array.isArray(data.artigos_faq) ? data.artigos_faq : [],
           });
 
+          const emptyReply = !String(reply.resposta || '').trim();
+          const escalonar = Boolean(reply.escalonar_humano) || emptyReply;
+          const motivo =
+            String(reply.motivo_escalonamento || '').trim() ||
+            (emptyReply ? 'O agente de IA não conseguiu gerar uma resposta automática conclusiva.' : '');
+
           return {
             output: {
               ...data,
-              resposta: reply.resposta,
-              confianca: reply.confianca,
-              escalonar_humano: reply.escalonar_humano,
-              motivo_escalonamento: reply.motivo_escalonamento || '',
+              resposta: String(reply.resposta || '').trim(),
+              confianca: emptyReply ? 0 : reply.confianca,
+              escalonar_humano: escalonar,
+              motivo_escalonamento: motivo,
               artigos_referenciados:
                 reply.artigos_referenciados && reply.artigos_referenciados.length > 0
                   ? reply.artigos_referenciados
                   : data.artigos_referenciados || [],
             },
             branch: 'main',
-            captureReply: Boolean(reply.resposta || reply.escalonar_humano),
+            captureReply: true,
           };
         }
 
@@ -631,16 +637,22 @@ export async function executeN8nWorkflowGraph(params: {
           const replyText =
             String(interpolateWorkflowTemplate(String(p.responseTemplate || '{{$json.resposta}}'), data)).trim() ||
             String(data.resposta || '').trim();
+          const missingReply = !replyText;
           const conf =
             p.confidenceOverride !== undefined && p.confidenceOverride !== ''
               ? Math.max(0, Math.min(1, Number(p.confidenceOverride)))
-              : Math.max(0, Math.min(1, Number(data.confianca ?? 0.85)));
+              : Math.max(0, Math.min(1, Number(data.confianca ?? (missingReply ? 0 : 0.85))));
+          const escalonar = Boolean(data.escalonar_humano) || missingReply;
+          const motivo =
+            String(data.motivo_escalonamento || '').trim() ||
+            (missingReply ? 'O fluxo automático não obteve resposta conclusiva para este pedido.' : '');
           return {
             output: {
               ...data,
               resposta: replyText,
-              confianca: conf,
-              escalonar_humano: Boolean(data.escalonar_humano),
+              confianca: missingReply ? 0 : conf,
+              escalonar_humano: escalonar,
+              ...(motivo ? { motivo_escalonamento: motivo } : {}),
             },
             branch: 'main',
             captureReply: true,
@@ -691,21 +703,27 @@ export async function executeN8nWorkflowGraph(params: {
             faqSnippets: Array.isArray(data.artigos_faq) ? data.artigos_faq : [],
           });
 
+          const emptyReply = !String(reply.resposta || '').trim();
+          const escalonar = Boolean(reply.escalonar_humano) || emptyReply;
+          const motivo =
+            String(reply.motivo_escalonamento || '').trim() ||
+            (emptyReply ? 'O modelo de linguagem não produziu resposta conclusiva.' : '');
+
           return {
             output: {
               ...data,
               llm_model: modelOverride,
-              resposta: reply.resposta,
-              confianca: reply.confianca,
-              escalonar_humano: reply.escalonar_humano,
-              motivo_escalonamento: reply.motivo_escalonamento || '',
+              resposta: String(reply.resposta || '').trim(),
+              confianca: emptyReply ? 0 : reply.confianca,
+              escalonar_humano: escalonar,
+              motivo_escalonamento: motivo,
               artigos_referenciados:
                 reply.artigos_referenciados && reply.artigos_referenciados.length > 0
                   ? reply.artigos_referenciados
                   : data.artigos_referenciados || [],
             },
             branch: 'main',
-            captureReply: Boolean(reply.resposta || reply.escalonar_humano),
+            captureReply: true,
           };
         }
 
@@ -1060,13 +1078,18 @@ export async function executeN8nWorkflowGraph(params: {
     });
 
     if (resultData.captureReply) {
+      const capturedText = String(resultData.output.resposta || '').trim();
+      const capturedEscalated = Boolean(resultData.output.escalonar_humano) || !capturedText;
+      const capturedReason =
+        String(resultData.output.motivo_escalonamento || '').trim() ||
+        (!capturedText ? 'O fluxo automático não gerou conteúdo de resposta.' : '');
       finalReply = {
-        resposta: String(resultData.output.resposta || '').trim(),
-        confianca: Math.max(0, Math.min(1, Number(resultData.output.confianca ?? config.limiar_confianca ?? 0.8))),
-        escalonar_humano: Boolean(resultData.output.escalonar_humano),
-        motivo_escalonamento: resultData.output.motivo_escalonamento
-          ? String(resultData.output.motivo_escalonamento)
-          : undefined,
+        resposta: capturedText,
+        confianca: !capturedText
+          ? 0
+          : Math.max(0, Math.min(1, Number(resultData.output.confianca ?? config.limiar_confianca ?? 0.8))),
+        escalonar_humano: capturedEscalated,
+        motivo_escalonamento: capturedReason || undefined,
         artigos_referenciados: Array.isArray(resultData.output.artigos_referenciados)
           ? resultData.output.artigos_referenciados.map(String)
           : accumulatedFaqRefs.map((r) => r.titulo),
@@ -1084,13 +1107,15 @@ export async function executeN8nWorkflowGraph(params: {
   if (!finalReply) {
     const lastSuccess = [...traces].reverse().find((t) => t.status === 'success' && t.output);
     const out = lastSuccess?.output || initialData;
+    const synthText = String(out.resposta || '').trim();
+    const shouldEsc = Boolean(out.escalonar_humano) || !synthText;
     finalReply = {
-      resposta:
-        String(out.resposta || '').trim() ||
-        'Fluxo n8n executado com sucesso, porém sem nó "Respond to User" nem "AI Agent" a emitir resposta textual.',
-      confianca: Math.max(0, Math.min(1, Number(out.confianca ?? 0.85))),
-      escalonar_humano: Boolean(out.escalonar_humano),
-      motivo_escalonamento: out.motivo_escalonamento ? String(out.motivo_escalonamento) : undefined,
+      resposta: synthText,
+      confianca: synthText ? Math.max(0, Math.min(1, Number(out.confianca ?? 0.85))) : 0,
+      escalonar_humano: shouldEsc,
+      motivo_escalonamento:
+        (out.motivo_escalonamento ? String(out.motivo_escalonamento) : '') ||
+        (shouldEsc ? 'O fluxo concluído não produziu resposta textual aplicável; encaminhado para equipa humana.' : undefined),
       artigos_referenciados: accumulatedFaqRefs.map((r) => r.titulo),
     };
   }

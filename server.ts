@@ -230,6 +230,7 @@ app.use(
       "X-Idempotency-Key",
       "X-SGE-Signature",
       "X-Institution-ID",
+      "X-Sandbox-Tenant-Id",
       "Accept",
     ],
     credentials: true,
@@ -992,6 +993,7 @@ app.post("/api/auth/login", authLimiter, async (req: Request, res: Response): Pr
       role: authenticatedUser.role,
       tenantId: authenticatedUser.tenant_id,
       email: authenticatedUser.email,
+      nome: authenticatedUser.nome || undefined,
       createdAt: now,
       lastActivity: now,
       must_reset_password: Boolean(authenticatedUser.mustChangePassword),
@@ -1079,6 +1081,7 @@ app.post("/api/auth/session/create", async (req: Request, res: Response): Promis
       role,
       tenantId,
       email,
+      nome: resolvedUser.nome || undefined,
       createdAt: now,
       lastActivity: now,
       must_reset_password: Boolean(resolvedUser.must_reset_password),
@@ -1455,6 +1458,33 @@ app.post("/api/auth/password/change", authLimiter, async (req: Request, res: Res
           changedBy: caller?.uid || targetUid,
         }).catch(() => {});
       }
+
+      // Sync must_reset_password = false on matching support_agents records and clear auth cache
+      const nowIsoSync = new Date().toISOString();
+      const supSnaps = await Promise.all([
+        targetUid ? db.collection('support_agents').where('uid', '==', targetUid).get().catch(() => null) : Promise.resolve(null),
+        finalAuthUid && finalAuthUid !== targetUid
+          ? db.collection('support_agents').where('uid', '==', finalAuthUid).get().catch(() => null)
+          : Promise.resolve(null),
+        targetEmail
+          ? db.collection('support_agents').where('email', '==', targetEmail.trim().toLowerCase()).get().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const seenSupIds = new Set<string>();
+      for (const snap of supSnaps) {
+        if (!snap || snap.empty) continue;
+        for (const docSnap of snap.docs) {
+          if (seenSupIds.has(docSnap.id)) continue;
+          seenSupIds.add(docSnap.id);
+          await docSnap.ref.set(
+            { must_reset_password: false, updated_at: nowIsoSync },
+            { merge: true }
+          ).catch(() => {});
+        }
+      }
+      invalidateAuthResolutionCache(targetUid);
+      if (finalAuthUid && finalAuthUid !== targetUid) invalidateAuthResolutionCache(finalAuthUid);
+      if (targetEmail) invalidateAuthResolutionCache(targetEmail);
     } catch (fsErr) {
       console.warn("[password/change] Firestore update note:", fsErr);
     }
@@ -1489,6 +1519,7 @@ app.post("/api/auth/password/change", authLimiter, async (req: Request, res: Res
         role: targetRole,
         tenantId: targetTenant,
         email: targetEmail,
+        nome: targetData?.nome || undefined,
         createdAt: nowMs,
         lastActivity: nowMs,
         must_reset_password: false,

@@ -443,30 +443,36 @@ export const authSecurityService = {
     if (csrfToken) headers['x-csrf-token'] = csrfToken;
     if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
 
-    fetch('/api/auth/password/change', {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({
-        targetUid,
-        newPassword,
-        currentPassword,
-        callerUid: callerUid || targetUid,
-        callerRole: callerRole || 'user',
-        callerTenantId: callerTenantId || null,
-        email: effectiveTargetEmail || null,
-      }),
-    })
-      .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        if (data.csrfToken) {
-          try { localStorage.setItem('sysedu_csrf_token', data.csrfToken); } catch {}
-        }
-        if (data.sessionId) {
-          try { localStorage.setItem('sysedu_session_id', data.sessionId); } catch {}
-        }
-      })
-      .catch((e) => console.warn('[changePassword] Background server sync notice:', e));
+    let serverSyncData: any = {};
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+      const res = await fetch('/api/auth/password/change', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        signal: controller?.signal,
+        body: JSON.stringify({
+          targetUid,
+          newPassword,
+          currentPassword,
+          callerUid: callerUid || targetUid,
+          callerRole: callerRole || 'user',
+          callerTenantId: callerTenantId || null,
+          email: effectiveTargetEmail || null,
+        }),
+      });
+      if (timer) clearTimeout(timer);
+      serverSyncData = await res.json().catch(() => ({}));
+      if (serverSyncData.csrfToken) {
+        try { localStorage.setItem('sysedu_csrf_token', serverSyncData.csrfToken); } catch {}
+      }
+      if (serverSyncData.sessionId) {
+        try { localStorage.setItem('sysedu_session_id', serverSyncData.sessionId); } catch {}
+      }
+    } catch (e) {
+      console.warn('[changePassword] Background server sync notice:', e);
+    }
 
     return {
       success: true,
@@ -480,6 +486,8 @@ export const authSecurityService = {
         mustChangePassword: !isSelfService,
         requer_alteracao_senha: !isSelfService,
       },
+      sessionId: serverSyncData?.sessionId,
+      csrfToken: serverSyncData?.csrfToken,
     };
   },
 

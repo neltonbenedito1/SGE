@@ -17,6 +17,7 @@ import { recordAuditLog } from '../security/audit';
 import { listSupportDepartments } from './supportTeamService';
 import type {
   SupportAgent,
+  SupportAgentRole,
   SupportAvailability,
   SupportDepartment,
   SupportDistributionCandidateCheck,
@@ -806,11 +807,24 @@ export async function resolveBestDepartmentForTicket(params: {
   };
 }
 
+function getRoleScoreForPriority(funcao: SupportAgentRole, prioridade?: SupportTicketPriority): number {
+  const urgent = prioridade === 'urgente' || prioridade === 'alta';
+  if (urgent) {
+    if (funcao === 'administrador') return 3;
+    if (funcao === 'supervisor') return 2;
+    return 1;
+  }
+  if (funcao === 'assistente') return 3;
+  if (funcao === 'supervisor') return 2;
+  return 1;
+}
+
 export async function pickBestHumanSpecialistForArea(params: {
   ticket: {
     tenant_id: string;
     categoria: string;
     departamento_id: string;
+    prioridade?: SupportTicketPriority;
   };
   targetDepartmentId: string;
   excludeAgentIds?: string[];
@@ -844,12 +858,27 @@ export async function pickBestHumanSpecialistForArea(params: {
   const defaultDeptIds = new Set(depts.filter((d) => isGenericDefaultDepartment(d)).map((d) => d.id));
   const catNorm = normalizeText(params.ticket.categoria || '');
 
+  const availRank = (disp: SupportAvailability): number =>
+    disp === 'online' ? 2 : disp === 'ocupado' ? 1 : 0;
+
   const rankAndPick = (pool: SupportAgent[]): SupportAgent | null => {
     if (pool.length === 0) return null;
     const sorted = [...pool].sort((a, b) => {
+      const avDiff = availRank(b.disponibilidade) - availRank(a.disponibilidade);
+      if (avDiff !== 0) return avDiff;
+
       const specA = (a.regras_atribuicao?.categorias_especialidade || []).some((s) => normalizeText(s) === catNorm) ? 1 : 0;
       const specB = (b.regras_atribuicao?.categorias_especialidade || []).some((s) => normalizeText(s) === catNorm) ? 1 : 0;
       if (specA !== specB) return specB - specA;
+
+      const primaryA = a.departamento_id === params.targetDepartmentId ? 1 : 0;
+      const primaryB = b.departamento_id === params.targetDepartmentId ? 1 : 0;
+      if (primaryA !== primaryB) return primaryB - primaryA;
+
+      const roleDiff =
+        getRoleScoreForPriority(b.funcao, params.ticket.prioridade) -
+        getRoleScoreForPriority(a.funcao, params.ticket.prioridade);
+      if (roleDiff !== 0) return roleDiff;
 
       const ratioA = a.carga_actual / Math.max(1, a.limite_simultaneo);
       const ratioB = b.carga_actual / Math.max(1, b.limite_simultaneo);
@@ -875,7 +904,10 @@ export async function pickBestHumanSpecialistForArea(params: {
   );
   if (p1.length > 0) {
     const picked = rankAndPick(p1)!;
-    return { agent: picked, reason: `Atribuído a ${picked.nome} (online na área de destino).` };
+    return {
+      agent: picked,
+      reason: `Atribuído a ${picked.nome} (${picked.funcao}, ${picked.disponibilidade}) na área de destino.`,
+    };
   }
 
   // Pass 2: online or ocupado + within working hours in target area
@@ -886,14 +918,20 @@ export async function pickBestHumanSpecialistForArea(params: {
   );
   if (p2.length > 0) {
     const picked = rankAndPick(p2)!;
-    return { agent: picked, reason: `Atribuído a ${picked.nome} na área de destino.` };
+    return {
+      agent: picked,
+      reason: `Atribuído a ${picked.nome} (${picked.funcao}, ${picked.disponibilidade}) na área de destino.`,
+    };
   }
 
   // Pass 3: immediate 24/7 assignment within target area (online/ocupado ignoring hours)
   const p3 = areaHumans.filter((ag) => ag.disponibilidade === 'online' || ag.disponibilidade === 'ocupado');
   if (p3.length > 0) {
     const picked = rankAndPick(p3)!;
-    return { agent: picked, reason: `Atribuído de imediato a ${picked.nome} na área de destino.` };
+    return {
+      agent: picked,
+      reason: `Atribuído de imediato a ${picked.nome} (${picked.funcao}, ${picked.disponibilidade}) na área de destino.`,
+    };
   }
 
   // Pass 4: fallback to active online/ocupado specialist in default/general queue if area has no assigned staff yet
@@ -909,7 +947,7 @@ export async function pickBestHumanSpecialistForArea(params: {
     if (picked) {
       return {
         agent: picked,
-        reason: `Área sem técnico exclusivo disponível; atribuído a ${picked.nome} para atendimento imediato.`,
+        reason: `Área sem técnico exclusivo disponível; atribuído a ${picked.nome} (${picked.funcao}, ${picked.disponibilidade}) para atendimento imediato.`,
       };
     }
 
@@ -918,7 +956,7 @@ export async function pickBestHumanSpecialistForArea(params: {
     if (pickedAny) {
       return {
         agent: pickedAny,
-        reason: `Atribuído a ${pickedAny.nome} para cobertura imediata da área.`,
+        reason: `Atribuído a ${pickedAny.nome} (${pickedAny.funcao}, ${pickedAny.disponibilidade}) para cobertura imediata da área.`,
       };
     }
   }
@@ -1468,6 +1506,7 @@ export async function distributeTicketAutomatically(params: {
           tenant_id: ticket.tenant_id,
           categoria: ticket.categoria,
           departamento_id: plan.departamentoId,
+          prioridade: ticket.prioridade,
         },
         targetDepartmentId: plan.departamentoId,
         allowFallbackToOtherDepts: true,
@@ -1576,12 +1615,16 @@ export async function distributeTicketAutomatically(params: {
     nextAgentId ? recalculateAgentLoadSafe(nextAgentId) : Promise.resolve(),
   ]);
 
-  if (plan.selectedAgent?.uid && plan.selectedAgent.uid !== params.actor.uid) {
+  const selectedNotifyId =
+    plan.selectedAgent?.tipo === 'humano'
+      ? plan.selectedAgent.uid || plan.selectedAgent.id
+      : plan.selectedAgent?.uid || null;
+  if (selectedNotifyId && selectedNotifyId !== params.actor.uid) {
     try {
       await db.collection(NOTIFICATIONS_COL).add({
         tenant_id: 'global',
-        destinatario_id: plan.selectedAgent.uid,
-        destinatario_email: plan.selectedAgent.email || '',
+        destinatario_id: selectedNotifyId,
+        destinatario_email: plan.selectedAgent?.email || '',
         destinatario_role: 'suporte',
         titulo: `Solicitação distribuída (${ticket.codigo})`,
         mensagem: `O pedido "${ticket.assunto}" foi-lhe atribuído automaticamente (${plan.departamentoNome}).`,
@@ -1674,11 +1717,12 @@ export async function distributeTicketAutomatically(params: {
               created_at: fbIso,
             });
             await recalculateAgentLoadSafe(picked.agent.id);
-            if (picked.agent.uid && picked.agent.uid !== params.actor.uid) {
+            const pickedNotifyId = picked.agent.uid || picked.agent.id;
+            if (pickedNotifyId && pickedNotifyId !== params.actor.uid) {
               try {
                 await db.collection(NOTIFICATIONS_COL).add({
                   tenant_id: 'global',
-                  destinatario_id: picked.agent.uid,
+                  destinatario_id: pickedNotifyId,
                   destinatario_email: picked.agent.email || '',
                   destinatario_role: 'suporte',
                   titulo: `Solicitação atribuída (${ticket.codigo})`,

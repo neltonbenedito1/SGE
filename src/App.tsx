@@ -112,9 +112,11 @@ import {
   setCookie,
   saveCurrentView,
   getCurrentView,
+  clearAuthNavigationState,
   DEFAULT_PREFERENCES,
   CookiePreferences
 } from './lib/cookies';
+import { isProductionTenantRecord } from './lib/portalNavigation';
 import { CookieBanner } from './components/CookieBanner';
 import { PasswordPolicyIndicator } from './components/PasswordPolicyIndicator';
 import { validatePasswordPolicy } from './shared/passwordPolicy';
@@ -137,7 +139,7 @@ export default function App() {
       return 'tenant';
     }
     const saved = getCurrentView();
-    if (saved === 'brandbook' || saved === 'landing' || saved === 'superadmin' || saved === 'tenant') {
+    if (saved === 'brandbook' || saved === 'landing') {
       return saved as any;
     }
     return 'landing';
@@ -147,6 +149,11 @@ export default function App() {
   const [selectedTenantId, setSelectedTenantId] = useState<string>(initialSession?.tenant_id || 'tenant-maputo');
   const [selectedRole, setSelectedRole] = useState<'admin' | 'director' | 'docente' | 'pai' | 'estudante'>(
     (initialSession?.tipo as any) || 'admin'
+  );
+  const [authSessionKey, setAuthSessionKey] = useState<string>(() =>
+    initialSession
+      ? `${initialSession.id || initialSession.email || 'user'}_${initialSession.tipo || 'role'}_${initialSession.tenant_id || 'none'}_${initialSession.createdAt || '0'}`
+      : 'anon'
   );
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [plans, setPlans] = useState<Plano[]>([]);
@@ -335,7 +342,12 @@ export default function App() {
     if (selectedTenantId) {
       clearTenantCaches(selectedTenantId).catch(() => {});
     }
-    deleteCookie('user_session');
+    clearAuthNavigationState();
+    setSelectedTenantId('tenant-maputo');
+    setSelectedRole('admin');
+    setAuthSessionKey('anon');
+    setFirstLoginResetUser(null);
+    setIsLoginModalOpen(false);
     saveCurrentView('landing');
     setCurrentView('landing');
   };
@@ -974,22 +986,28 @@ export default function App() {
             await syncServerSessionWithIdToken(userCred.user);
           }
 
+          const bootstrapTs = Date.now();
           saveUserSessionCookie({
             id: userCred.user.uid,
-            createdAt: Date.now(),
+            createdAt: bootstrapTs,
             nome: bootstrapNome || 'Super Administrador',
             email: emailClean,
             tipo: 'super_admin',
             tenant_id: 'super-admin',
           });
+          deleteCookie('last_scroll');
+          saveLastModule('dashboard');
           saveLastAction(`Bootstrap concluído com sucesso: ${emailClean}`);
           localStorage.setItem('sysedu_bootstrap_completed', 'true');
           setBootstrapStatus({ initialized: true, allowsBootstrap: false });
           setIsBootstrapMode(false);
+          setSelectedTenantId('super-admin');
+          setAuthSessionKey(`${userCred.user.uid}_super_admin_super-admin_${bootstrapTs}`);
           setLoginEmail('');
           setLoginPassword('');
           setBootstrapConfirmPassword('');
           setIsLoginModalOpen(false);
+          saveCurrentView('superadmin');
           setCurrentView('superadmin');
           setLoginLoading(false);
           return;
@@ -1057,21 +1075,27 @@ export default function App() {
 
       if (superResolution.isSuperAdmin) {
         await syncServerSessionWithIdToken(userCred.user);
+        const loginTs = Date.now();
         saveUserSessionCookie({
           id: userCred.user.uid,
-          createdAt: Date.now(),
+          createdAt: loginTs,
           nome: superResolution.nome || userCred.user.displayName || 'Super Administrador',
           email: emailClean,
           tipo: 'super_admin',
           tenant_id: 'super-admin'
         });
+        deleteCookie('last_scroll');
+        saveLastModule('dashboard');
         saveLastAction("Login realizado como Super Admin");
         localStorage.setItem('sysedu_bootstrap_completed', 'true');
         setBootstrapStatus({ initialized: true, allowsBootstrap: false });
         setIsBootstrapMode(false);
+        setSelectedTenantId('super-admin');
+        setAuthSessionKey(`${userCred.user.uid}_super_admin_super-admin_${loginTs}`);
         setLoginEmail('');
         setLoginPassword('');
         setIsLoginModalOpen(false);
+        saveCurrentView('superadmin');
         setCurrentView('superadmin');
         setLoginLoading(false);
         return;
@@ -1160,18 +1184,25 @@ export default function App() {
         }
 
         await syncServerSessionWithIdToken(userCred.user);
+        const supTs = Date.now();
+        const supTenant = tenantId || 'global';
         saveUserSessionCookie({
           id: userDocData.id,
-          createdAt: Date.now(),
+          createdAt: supTs,
           nome: userDocData.nome,
           email: emailClean,
           tipo: 'suporte',
-          tenant_id: tenantId || 'global',
+          tenant_id: supTenant,
         });
+        deleteCookie('last_scroll');
+        saveLastModule('assistant_overview');
         saveLastAction(`Login realizado como Equipa de Atendimento: ${emailClean}`);
+        setSelectedTenantId(supTenant);
+        setAuthSessionKey(`${userDocData.id}_suporte_${supTenant}_${supTs}`);
         setLoginEmail('');
         setLoginPassword('');
         setIsLoginModalOpen(false);
+        saveCurrentView('superadmin');
         setCurrentView('superadmin');
         setLoginLoading(false);
         return;
@@ -1210,13 +1241,17 @@ export default function App() {
         return;
       }
 
+      const tenantLoginTs = Date.now();
+      const targetTenantId = matchedTenant.id || tenantId;
+      const targetRole = userDocData.tipo || (claims.role as any) || 'estudante';
+
       saveUserSessionCookie({
         id: userDocData.id,
-        createdAt: Date.now(),
+        createdAt: tenantLoginTs,
         nome: userDocData.nome,
         email: userDocData.email,
-        tipo: userDocData.tipo || (claims.role as any) || 'estudante',
-        tenant_id: tenantId
+        tipo: targetRole,
+        tenant_id: targetTenantId
       });
 
       // Synchronize with server-side HttpOnly session cookie using Firebase ID Token
@@ -1231,15 +1266,17 @@ export default function App() {
         applyThemeToDom(userDocData.theme);
       }
 
-      const matchingTenant = tenants.find(t => t.id === tenantId);
-      if (matchingTenant) {
-        setSelectedTenantId(matchingTenant.id);
-      }
-      setSelectedRole(userDocData.tipo || 'admin');
+      deleteCookie('last_scroll');
+      saveLastModule('dashboard');
+      setTenants((prev) => (prev.some((t) => t.id === targetTenantId) ? prev : [matchedTenant!, ...prev]));
+      setSelectedTenantId(targetTenantId);
+      setSelectedRole(targetRole);
+      setAuthSessionKey(`${userDocData.id}_${targetRole}_${targetTenantId}_${tenantLoginTs}`);
       saveLastAction(`Login realizado: ${emailClean}`);
       setLoginEmail('');
       setLoginPassword('');
       setIsLoginModalOpen(false);
+      saveCurrentView('tenant');
       setCurrentView('tenant');
       setLoginLoading(false);
       return;
@@ -1268,8 +1305,9 @@ export default function App() {
     try {
       // Securely update password via backend API with complexity check and history enforcement
       try {
-        await fetch('/api/auth/password/change', {
+        const pwRes = await fetch('/api/auth/password/change', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             targetUid: firstLoginResetUser.id,
@@ -1278,6 +1316,9 @@ export default function App() {
             currentPassword: firstLoginResetCurrentPassword || undefined,
           }),
         });
+        const pwData = await pwRes.json().catch(() => ({}));
+        if (pwData.sessionId) localStorage.setItem('sysedu_session_id', pwData.sessionId);
+        if (pwData.csrfToken) localStorage.setItem('sysedu_csrf_token', pwData.csrfToken);
       } catch (apiErr) {
         // Fallback to updating auth and clearing plaintext password in Firestore
         await setDoc(doc(db, 'users', firstLoginResetUser.id), {
@@ -1287,20 +1328,33 @@ export default function App() {
         }, { merge: true });
       }
 
+      if (auth.currentUser) {
+        await syncServerSessionWithIdToken(auth.currentUser);
+      }
+
+      const resetRole = firstLoginResetUser.tipo || firstLoginResetUser.role;
+      const isSupportUser = resetRole === 'suporte';
+
       showNotification("Senha redefinida com sucesso! Acesso liberado.", "sucesso");
 
+      const resetTs = Date.now();
+      const resetTenant = firstLoginResetUser.tenant_id || (isSupportUser ? 'global' : 'default');
       // Set context, save cookies and proceed
       saveUserSessionCookie({
+        id: firstLoginResetUser.id,
+        createdAt: resetTs,
         nome: firstLoginResetUser.nome,
         email: firstLoginResetUser.email,
-        tipo: firstLoginResetUser.tipo,
-        tenant_id: firstLoginResetUser.tenant_id
+        tipo: resetRole,
+        tenant_id: resetTenant
       });
+      deleteCookie('last_scroll');
       saveLastAction(`Primeiro login bem-sucedido com alteração de senha: ${firstLoginResetUser.email}`);
-      saveLastModule("dashboard");
+      saveLastModule(isSupportUser ? "assistant_overview" : "dashboard");
 
-      setSelectedTenantId(firstLoginResetUser.tenant_id);
-      setSelectedRole(firstLoginResetUser.tipo);
+      setSelectedTenantId(resetTenant);
+      setSelectedRole(resetRole);
+      setAuthSessionKey(`${firstLoginResetUser.id}_${resetRole}_${resetTenant}_${resetTs}`);
       
       // Reset first login state
       setFirstLoginResetUser(null);
@@ -1310,7 +1364,9 @@ export default function App() {
       setLoginEmail('');
       setLoginPassword('');
       setIsLoginModalOpen(false);
-      setCurrentView('tenant');
+      const nextView = isSupportUser ? 'superadmin' : 'tenant';
+      saveCurrentView(nextView);
+      setCurrentView(nextView);
     } catch (err) {
       console.error("Error resetting temporary password:", err);
       showNotification("Ocorreu um erro ao atualizar sua senha. Por favor, tente novamente.", "erro");
@@ -1333,9 +1389,9 @@ export default function App() {
             const snap = await getDocs(query(collection(db, 'tenants'), limit(200)));
             const list: Tenant[] = [];
             snap.forEach((d) => {
-              const t = d.data() as Tenant;
-              if (!t.deleted_at && t.status !== 'cancelado') {
-                list.push({ ...t, id: d.id });
+              const t = { ...(d.data() as Tenant), id: d.id };
+              if (isProductionTenantRecord(t)) {
+                list.push(t);
               }
             });
             return list;
@@ -1363,13 +1419,17 @@ export default function App() {
       // Restore session from cookie/localStorage if available
       const session = getUserSessionCookie();
       if (session) {
+        setAuthSessionKey(
+          `${session.id || session.email || 'user'}_${session.tipo || 'role'}_${session.tenant_id || 'none'}_${session.createdAt || '0'}`
+        );
         if (session.tipo === 'super_admin' || session.tipo === 'suporte') {
           setCurrentView('superadmin');
         } else {
           // Verify if session's tenant still exists and is active
           const activeTenant = tenantsList.find(t => t.id === session.tenant_id);
           if (tenantsList.length > 0 && (!activeTenant || activeTenant.status === 'cancelado')) {
-            deleteCookie('user_session');
+            clearAuthNavigationState();
+            setAuthSessionKey('anon');
             saveCurrentView('landing');
             setCurrentView('landing');
             showNotification("Acesso Revogado: A conta da sua instituição foi excluída do sistema. O seu acesso foi revogado.", "erro");
@@ -2110,24 +2170,38 @@ export default function App() {
         <Suspense fallback={null}>
           <MandatoryPasswordResetModal
             user={firstLoginResetUser}
-            onSuccess={() => {
+            onSuccess={async (updatedUser) => {
+            if (auth.currentUser) {
+              await syncServerSessionWithIdToken(auth.currentUser);
+            }
+            const nextRole = updatedUser?.tipo || updatedUser?.role || firstLoginResetUser.tipo || firstLoginResetUser.role;
+            const nextTenant = updatedUser?.tenant_id || firstLoginResetUser.tenant_id || firstLoginResetUser.tenantId;
+            const isSupportUser = nextRole === 'suporte';
+
+            const resetTs = Date.now();
+            const resolvedTenant = nextTenant || (isSupportUser ? 'global' : 'default');
             showNotification("Nova senha definida com sucesso! Acesso liberado.", "sucesso");
             saveUserSessionCookie({
               id: firstLoginResetUser.id,
-              nome: firstLoginResetUser.nome,
+              createdAt: resetTs,
+              nome: updatedUser?.nome || firstLoginResetUser.nome,
               email: firstLoginResetUser.email,
-              tipo: firstLoginResetUser.tipo || firstLoginResetUser.role,
-              tenant_id: firstLoginResetUser.tenant_id || firstLoginResetUser.tenantId
+              tipo: nextRole,
+              tenant_id: resolvedTenant
             });
+            deleteCookie('last_scroll');
             saveLastAction(`Primeiro login bem-sucedido com nova senha: ${firstLoginResetUser.email}`);
-            saveLastModule("dashboard");
-            setSelectedTenantId(firstLoginResetUser.tenant_id || firstLoginResetUser.tenantId);
-            setSelectedRole(firstLoginResetUser.tipo || firstLoginResetUser.role);
+            saveLastModule(isSupportUser ? "assistant_overview" : "dashboard");
+            setSelectedTenantId(resolvedTenant);
+            setSelectedRole(nextRole);
+            setAuthSessionKey(`${firstLoginResetUser.id}_${nextRole}_${resolvedTenant}_${resetTs}`);
             setFirstLoginResetUser(null);
             setLoginEmail('');
             setLoginPassword('');
             setIsLoginModalOpen(false);
-            setCurrentView('tenant');
+            const nextView = isSupportUser ? 'superadmin' : 'tenant';
+            saveCurrentView(nextView);
+            setCurrentView(nextView);
           }}
         />
         </Suspense>
@@ -2685,6 +2759,7 @@ export default function App() {
         <ErrorBoundary fallbackTitle="Erro ao carregar o Painel de Controlo Global">
           <Suspense fallback={<SamsungLoadingScreen message="A carregar painel global..." />}>
             <SuperAdminPortal 
+              key={authSessionKey}
               onLogout={handleLogout} 
               activeTheme={activeTheme}
               onChangeTheme={handleThemeChange}
@@ -2704,6 +2779,7 @@ export default function App() {
         <ErrorBoundary fallbackTitle="Erro ao carregar o Portal Académico">
           <Suspense fallback={<SamsungLoadingScreen message="A carregar portal académico..." />}>
             <TenantPortal 
+              key={`${authSessionKey}_${selectedTenantId}_${selectedRole}`}
               currentTenantId={selectedTenantId}
               currentUserRole={selectedRole}
               currentUserEmail={getUserSessionCookie()?.email || ""}

@@ -697,5 +697,281 @@ describe('Triagem Imediata por IA, Encaminhamento por Área e Notificação ao S
     );
     expect(reqNotif).toBeDefined();
   });
+
+  it('resolve nome de utilizador em vez do e-mail na criação e hidrata solicitações antigas com e-mail', async () => {
+    const { department: geral } = await teamMod.createSupportDepartment(
+      { tenant_id: 'global', nome: 'Geral', padrao: true },
+      superActor
+    );
+
+    await makeDocRef('users', 'usr_sem_nome_no_token').set({
+      id: 'usr_sem_nome_no_token',
+      uid: 'usr_sem_nome_no_token',
+      email: 'escola.teste@sge.edu.mz',
+      nome: 'Administrador de Escola Teste',
+      tipo: 'director',
+      tenant_id: 'tenant_a',
+      ativo: true,
+    });
+
+    const callerOnlyEmail = {
+      uid: 'usr_sem_nome_no_token',
+      email: 'escola.teste@sge.edu.mz',
+      role: 'director' as const,
+      tenant_id: 'tenant_a',
+    };
+
+    const created = await ticketMod.createSupportTicket(
+      {
+        tenant_id: 'tenant_a',
+        assunto: 'Dúvida na emissão de recibo',
+        categoria: 'Geral',
+        departamento_id: geral.id,
+        mensagem: 'Preciso confirmar a numeração dos recibos.',
+        canal: 'portal',
+      },
+      callerOnlyEmail
+    );
+
+    expect(created.ticket.solicitante_nome).toBe('Administrador de Escola Teste');
+
+    // Simular ticket legado salvo com e-mail como solicitante_nome
+    await makeDocRef('support_tickets', 'legacy_ticket_email').set({
+      id: 'legacy_ticket_email',
+      codigo: 'TK-LEGACY-001',
+      tenant_id: 'tenant_a',
+      solicitante_id: 'usr_sem_nome_no_token',
+      solicitante_nome: 'escola.teste@sge.edu.mz',
+      solicitante_email: 'escola.teste@sge.edu.mz',
+      solicitante_role: 'director',
+      assunto: 'Pedido antigo',
+      categoria: 'Geral',
+      departamento_id: geral.id,
+      departamento_nome: 'Geral',
+      prioridade: 'normal',
+      estado: 'aberto',
+      canal: 'portal',
+      total_mensagens: 1,
+      ultima_mensagem_por: 'utilizador',
+      data_abertura: new Date().toISOString(),
+      ultima_interacao: new Date().toISOString(),
+    });
+
+    const listRes = await ticketMod.listSupportTicketsForAdmin(
+      {
+        isSuperAdmin: true,
+        caller: superActor,
+        agent: null,
+        permissions: teamMod.getDefaultPermissionsForRole('administrador'),
+        authorizedDepartmentIds: ['*'],
+      },
+      { page: 1, pageSize: 20 }
+    );
+
+    const legacyItem = listRes.items.find((i) => i.id === 'legacy_ticket_email');
+    expect(legacyItem?.solicitante_nome).toBe('Administrador de Escola Teste');
+  });
+
+  it('nunca publica resposta vazia da IA e encaminha imediatamente ao especialista humano + notifica solicitante e funcionário', async () => {
+    const { department: geral } = await teamMod.createSupportDepartment(
+      { tenant_id: 'global', nome: 'Geral', padrao: true },
+      superActor
+    );
+    const { agent: humanStaff } = await teamMod.createSupportAgent(
+      {
+        tenant_id: 'global',
+        nome: 'Madara Uchiha',
+        email: 'madara.vazio@sge.edu.mz',
+        departamento_id: geral.id,
+        funcao: 'assistente',
+        estado: 'activo',
+        disponibilidade: 'online',
+        limite_simultaneo: 10,
+      },
+      superActor
+    );
+
+    await aiMod.createSupportAiAgent(
+      {
+        tenant_id: 'global',
+        nome: 'Uchiha',
+        departamento_id: geral.id,
+        fallback_departamento_id: geral.id,
+        estado: 'activo',
+        limite_simultaneo: 50,
+        modelo: 'gemini-4-hydrogen',
+        modo_execucao: 'gemini_direct',
+        prompt_sistema: 'Responder apenas com certeza.',
+        personalidade: 'Profissional',
+        idioma_padrao: 'pt',
+        max_turnos_ia: 2,
+        usar_apenas_faq_autorizada: false,
+        limiar_confianca: 0.7,
+        auto_responder_tickets: true,
+        palavras_chave_escalonamento: [],
+      },
+      superActor
+    );
+
+    mockGenerateContent.mockResolvedValueOnce({
+      text: JSON.stringify({
+        resposta: '   ',
+        confianca: 0.92,
+        escalonar_humano: false,
+      }),
+    });
+
+    const created = await ticketMod.createSupportTicket(
+      {
+        tenant_id: 'tenant_a',
+        assunto: 'Como cadastrar livro',
+        categoria: 'Geral',
+        departamento_id: geral.id,
+        mensagem: 'Como cadastrar um livro na biblioteca digital?',
+        canal: 'portal',
+      },
+      requesterDirector
+    );
+
+    expect(created.ticket.responsavel_id).toBe(humanStaff.id);
+    expect(created.ticket.responsavel_tipo).toBe('humano');
+
+    const msgs = Array.from(getColMap('support_messages').values()).filter(
+      (m) => m.ticket_id === created.ticket.id && m.tipo === 'mensagem'
+    );
+    expect(msgs.every((m) => String(m.conteudo || '').trim().length > 0)).toBe(true);
+
+    const notifs = Array.from(getColMap('notificacoes').values()).filter((n) => n.ticket_id === created.ticket.id);
+    expect(notifs.some((n) => n.destinatario_id === requesterDirector.uid)).toBe(true);
+    expect(
+      notifs.some((n) => n.destinatario_email === 'madara.vazio@sge.edu.mz' && n.destinatario_role === 'suporte')
+    ).toBe(true);
+  });
+
+  it('selecciona humano considerando disponibilidade, função e departamento conforme prioridade do pedido', async () => {
+    const distMod = await import('../server/services/supportDistributionService');
+    const { department: financas } = await teamMod.createSupportDepartment(
+      { tenant_id: 'global', nome: 'Finanças', padrao: false },
+      superActor
+    );
+
+    const { agent: busyAdmin } = await teamMod.createSupportAgent(
+      {
+        tenant_id: 'global',
+        nome: 'Supervisor Ocupado',
+        email: 'sup.ocupado@sge.edu.mz',
+        departamento_id: financas.id,
+        funcao: 'supervisor',
+        estado: 'activo',
+        disponibilidade: 'ocupado',
+        limite_simultaneo: 10,
+      },
+      superActor
+    );
+    const { agent: onlineAssist } = await teamMod.createSupportAgent(
+      {
+        tenant_id: 'global',
+        nome: 'Assistente Online',
+        email: 'assist.online@sge.edu.mz',
+        departamento_id: financas.id,
+        funcao: 'assistente',
+        estado: 'activo',
+        disponibilidade: 'online',
+        limite_simultaneo: 10,
+      },
+      superActor
+    );
+    const { agent: onlineSup } = await teamMod.createSupportAgent(
+      {
+        tenant_id: 'global',
+        nome: 'Supervisor Online',
+        email: 'sup.online@sge.edu.mz',
+        departamento_id: financas.id,
+        funcao: 'supervisor',
+        estado: 'activo',
+        disponibilidade: 'online',
+        limite_simultaneo: 10,
+      },
+      superActor
+    );
+
+    const normalPick = await distMod.pickBestHumanSpecialistForArea({
+      ticket: {
+        tenant_id: 'tenant_a',
+        categoria: 'Geral',
+        departamento_id: financas.id,
+        prioridade: 'normal',
+      },
+      targetDepartmentId: financas.id,
+      allowFallbackToOtherDepts: false,
+    });
+    expect(normalPick.agent?.id).toBe(onlineAssist.id);
+    expect(normalPick.agent?.id).not.toBe(busyAdmin.id);
+
+    const urgentPick = await distMod.pickBestHumanSpecialistForArea({
+      ticket: {
+        tenant_id: 'tenant_a',
+        categoria: 'Geral',
+        departamento_id: financas.id,
+        prioridade: 'urgente',
+      },
+      targetDepartmentId: financas.id,
+      allowFallbackToOtherDepts: false,
+    });
+    expect(urgentPick.agent?.id).toBe(onlineSup.id);
+  });
+
+  it('reconcilia must_reset_password obsoleto em support_agents quando users já completou a alteração de senha', async () => {
+    const authMod = await import('../server/middleware/auth');
+    const { department: geral } = await teamMod.createSupportDepartment(
+      { tenant_id: 'global', nome: 'Geral', padrao: true },
+      superActor
+    );
+
+    const { agent } = await teamMod.createSupportAgent(
+      {
+        tenant_id: 'global',
+        nome: 'Madara Uchiha',
+        email: 'madara.sync@sge.edu.mz',
+        departamento_id: geral.id,
+        funcao: 'assistente',
+        estado: 'activo',
+        disponibilidade: 'online',
+        limite_simultaneo: 10,
+      },
+      superActor
+    );
+
+    await makeDocRef('users', agent.uid!).set({
+      id: agent.uid!,
+      uid: agent.uid!,
+      email: 'madara.sync@sge.edu.mz',
+      nome: 'Madara Uchiha',
+      tipo: 'suporte',
+      role: 'suporte',
+      tenant_id: 'global',
+      ativo: true,
+      mustChangePassword: false,
+      requer_alteracao_senha: false,
+      passwordLastChangedAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    await makeDocRef('support_agents', agent.id).update({
+      must_reset_password: true,
+      credenciais_redefinidas_em: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    const resolved = await authMod.resolveUserAuthorizationFromFirestore({
+      uid: agent.uid!,
+      email: 'madara.sync@sge.edu.mz',
+      bypassCache: true,
+    });
+
+    expect(resolved.role).toBe('suporte');
+    expect(resolved.nome).toBe('Madara Uchiha');
+    expect((resolved as { requiresPasswordReset?: boolean }).requiresPasswordReset).toBeUndefined();
+    const updatedAgent = await makeDocRef('support_agents', agent.id).get();
+    expect(updatedAgent.data()?.must_reset_password).toBe(false);
+  });
 });
+
 

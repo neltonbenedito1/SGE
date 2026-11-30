@@ -61,6 +61,10 @@ export interface Tenant {
   parcerias_empresas?: boolean;
   modelo_avaliacao?: string;
   assiduidadeAtiva?: boolean;
+  is_sandbox?: boolean;
+  sandbox_owner_uid?: string;
+  sandbox_owner_agent_id?: string;
+  sandbox_owner_email?: string;
 }
 
 export interface Curso {

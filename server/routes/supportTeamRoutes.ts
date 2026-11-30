@@ -44,10 +44,16 @@ import {
   updateSupportAgentStatus,
   updateSupportDepartment,
 } from '../services/supportTeamService';
+import {
+  ensureEmployeeSandbox,
+  resetEmployeeSandbox,
+  updateEmployeeSandboxInstitutionType,
+} from '../services/supportSandboxService';
 import type {
   SupportAgentRole,
   SupportAgentStatus,
   SupportAvailability,
+  TipoInstituicao,
 } from '../../src/types';
 
 function enforceCsrfForSessionCookie(req: Request, res: Response, next: NextFunction): any {
@@ -503,4 +509,72 @@ export function registerSupportTeamRoutes(app: Express): void {
     }
   );
 
+  // ==========================================================================
+  // AMBIENTE DE TESTE ISOLADO POR FUNCIONÁRIO (SANDBOX UNIVERSAL RWD)
+  // ==========================================================================
+  app.post(
+    '/api/superadmin/assistant/test-environment/ensure',
+    requireSupportAccess,
+    enforceCsrfForSessionCookie,
+    supportWriteLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const ctx = req.supportContext!;
+        const preferredType =
+          typeof req.body?.tipoInstituicao === 'string'
+            ? (req.body.tipoInstituicao.trim() as TipoInstituicao)
+            : undefined;
+        const result = await ensureEmployeeSandbox(ctx, preferredType);
+        return res.json(result);
+      } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste de outro funcionário.' });
+        }
+        return res.status(500).json({ error: err.message || 'Erro ao preparar ambiente de teste.' });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/superadmin/assistant/test-environment/type',
+    requireSupportAccess,
+    enforceCsrfForSessionCookie,
+    supportWriteLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const ctx = req.supportContext!;
+        const tipo = String(req.body?.tipoInstituicao || '').trim() as TipoInstituicao;
+        const result = await updateEmployeeSandboxInstitutionType(ctx, tipo);
+        return res.json(result);
+      } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste de outro funcionário.' });
+        }
+        return res.status(400).json({ error: err.message || 'Erro ao alterar perfil do ambiente de teste.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/superadmin/assistant/test-environment/reset',
+    requireSupportAccess,
+    enforceCsrfForSessionCookie,
+    supportWriteLimiter,
+    async (req: Request, res: Response): Promise<any> => {
+      try {
+        const ctx = req.supportContext!;
+        const preferredType =
+          typeof req.body?.tipoInstituicao === 'string'
+            ? (req.body.tipoInstituicao.trim() as TipoInstituicao)
+            : 'global';
+        const result = await resetEmployeeSandbox(ctx, preferredType);
+        return res.json(result);
+      } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN' || err?.message === 'SANDBOX_RESET_FORBIDDEN_ON_PRODUCTION_TENANT') {
+          return res.status(403).json({ error: 'Operação não permitida neste ambiente.' });
+        }
+        return res.status(500).json({ error: err.message || 'Erro ao reiniciar ambiente de teste.' });
+      }
+    }
+  );
 }

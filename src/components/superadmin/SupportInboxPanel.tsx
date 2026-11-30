@@ -322,6 +322,19 @@ export const SupportInboxPanel: React.FC<SupportInboxPanelProps> = ({
     }
   }, [selectedId, fetchTicketDetail]);
 
+  // Refresh on global header sync action
+  useEffect(() => {
+    const onRefresh = () => {
+      void loadMetadata();
+      void fetchTickets(false);
+      if (selectedId) {
+        void fetchTicketDetail(selectedId, false);
+      }
+    };
+    window.addEventListener('sge-refresh-support', onRefresh);
+    return () => window.removeEventListener('sge-refresh-support', onRefresh);
+  }, [loadMetadata, fetchTickets, fetchTicketDetail, selectedId]);
+
   // Live polling (every 5s while tab visible)
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1027,8 +1040,10 @@ export const SupportInboxPanel: React.FC<SupportInboxPanelProps> = ({
                     </div>
                     <h3 className="text-base font-bold text-slate-900 dark:text-white">{selectedTicket.assunto}</h3>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      {selectedTicket.solicitante_nome} ({selectedTicket.solicitante_email}) ·{' '}
-                      {selectedTicket.tenant_nome || selectedTicket.tenant_id} · {selectedTicket.categoria} · Fila:{' '}
+                      <span title={selectedTicket.solicitante_email || undefined}>
+                        {selectedTicket.solicitante_nome}
+                      </span>{' '}
+                      · {selectedTicket.tenant_nome || selectedTicket.tenant_id} · {selectedTicket.categoria} · Fila:{' '}
                       {selectedTicket.departamento_nome || 'Geral'} · Responsável:{' '}
                       {selectedTicket.responsavel_nome || t('helpdesk.filter_unassigned')}
                     </p>

@@ -92,10 +92,20 @@ service cloud.firestore {
     // ========================================================================
     match /tenants/{tenantId} {
       allow read: if true;
-      allow create, delete: if isSuperAdmin();
+      allow create: if isSuperAdmin() || (
+        tenantId.matches('^sandbox_staff_[a-zA-Z0-9_-]+$') &&
+        request.resource.data.is_sandbox == true
+      );
+      allow delete: if isSuperAdmin() || (
+        tenantId.matches('^sandbox_staff_[a-zA-Z0-9_-]+$') &&
+        resource.data.is_sandbox == true
+      );
 
       // Tenant admin can update basic school profile, but CANNOT alter billing/subscription
       allow update: if isSuperAdmin() || (
+        tenantId.matches('^sandbox_staff_[a-zA-Z0-9_-]+$') &&
+        request.resource.data.is_sandbox == true
+      ) || (
         request.resource.data.status == resource.data.status &&
         request.resource.data.plano_id == resource.data.plano_id &&
         (!('stripe_customer_id' in request.resource.data) || request.resource.data.stripe_customer_id == resource.data.stripe_customer_id) &&

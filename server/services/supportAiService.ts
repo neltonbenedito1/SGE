@@ -1978,12 +1978,15 @@ export async function testSupportAiSandbox(
     modeUsed = 'gemini_direct';
   }
 
+  const emptyReply = !String(aiReply.resposta || '').trim();
   const belowThreshold = aiReply.confianca < config.limiar_confianca;
   const strictKbMissing = config.usar_apenas_faq_autorizada && kb.references.length === 0 && aiReply.confianca < 0.85;
-  const shouldEscalate = aiReply.escalonar_humano || belowThreshold || strictKbMissing;
+  const shouldEscalate = aiReply.escalonar_humano || emptyReply || belowThreshold || strictKbMissing;
 
   let motivo = aiReply.motivo_escalonamento || '';
-  if (!motivo && belowThreshold) {
+  if (!motivo && emptyReply) {
+    motivo = 'O agente de IA não conseguiu gerar resposta automática conclusiva.';
+  } else if (!motivo && belowThreshold) {
     motivo = `Confiança (${aiReply.confianca.toFixed(2)}) abaixo do limiar configurado (${config.limiar_confianca.toFixed(2)}).`;
   } else if (!motivo && strictKbMissing) {
     motivo = 'Sem cobertura suficiente na base de conhecimento FAQ autorizada para a IA.';
@@ -2072,16 +2075,20 @@ async function applyAiReplyOrEscalationToTicket(params: {
   const { ticket, agent, config, reply, faqReferences, modeUsed, actor } = params;
   const nowIso = new Date().toISOString();
 
+  const emptyReply = !String(reply.resposta || '').trim();
   const belowThreshold = reply.confianca < config.limiar_confianca;
   const strictKbMissing =
     config.usar_apenas_faq_autorizada && faqReferences.length === 0 && reply.confianca < 0.85;
-  const mustEscalate = Boolean(params.forceEscalateReason) || reply.escalonar_humano || belowThreshold || strictKbMissing;
+  const mustEscalate =
+    Boolean(params.forceEscalateReason) || reply.escalonar_humano || emptyReply || belowThreshold || strictKbMissing;
 
   if (mustEscalate) {
     const motivo =
       params.forceEscalateReason ||
       reply.motivo_escalonamento ||
-      (belowThreshold
+      (emptyReply
+        ? 'O agente de IA não obteve resposta conclusiva na base de conhecimento; encaminhado para atendimento humano.'
+        : belowThreshold
         ? `Confiança (${reply.confianca.toFixed(2)}) abaixo do limiar mínimo (${config.limiar_confianca.toFixed(2)}).`
         : 'Necessária verificação por especialista humano.');
 
@@ -2130,6 +2137,7 @@ async function applyAiReplyOrEscalationToTicket(params: {
         tenant_id: ticket.tenant_id,
         categoria: ticket.categoria,
         departamento_id: targetDeptId,
+        prioridade: ticket.prioridade,
       },
       targetDepartmentId: targetDeptId,
       excludeAgentIds: [agent.id],
@@ -2270,12 +2278,13 @@ async function applyAiReplyOrEscalationToTicket(params: {
     } catch {}
 
     // Notify assigned human specialist immediately
-    if (assignedHuman?.uid && assignedHuman.uid !== actor.uid) {
+    const humanNotifTargetId = assignedHuman ? assignedHuman.uid || assignedHuman.id : null;
+    if (humanNotifTargetId && humanNotifTargetId !== actor.uid) {
       try {
         await db.collection(NOTIFICATIONS_COL).add({
           tenant_id: 'global',
-          destinatario_id: assignedHuman.uid,
-          destinatario_email: assignedHuman.email || '',
+          destinatario_id: humanNotifTargetId,
+          destinatario_email: assignedHuman!.email || '',
           destinatario_role: 'suporte',
           titulo: `Solicitação atribuída pela IA (${ticket.codigo})`,
           mensagem: `O pedido "${ticket.assunto}" foi encaminhado para a sua área (${targetDeptNome}) e atribuído a si.`,

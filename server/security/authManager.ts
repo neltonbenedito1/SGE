@@ -31,6 +31,7 @@ export interface ServerSession {
   role: string;
   tenantId: string;
   email: string;
+  nome?: string;
   createdAt: number;
   lastActivity: number;
   expiresAt?: number;
@@ -77,6 +78,7 @@ export function issueStatelessSessionToken(session: ServerSession): string {
     rol: session.role,
     tid: session.tenantId,
     eml: session.email,
+    nom: session.nome || undefined,
     iat: session.createdAt,
     exp: session.createdAt + SESSION_MAX_LIFETIME_MS,
     mrp: Boolean(session.must_reset_password),
@@ -107,6 +109,7 @@ export function verifyStatelessSessionToken(token: string): ServerSession | null
       role: String(raw.rol || 'estudante'),
       tenantId: String(raw.tid || 'default'),
       email: String(raw.eml || ''),
+      nome: raw.nom ? String(raw.nom) : undefined,
       createdAt: Number(raw.iat || now),
       lastActivity: now,
       expiresAt: Number(raw.exp || now + SESSION_MAX_LIFETIME_MS),

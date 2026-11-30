@@ -261,6 +261,7 @@ export function getFirestoreInstance(): any {
 export interface AuthenticatedUser {
   uid: string;
   email: string;
+  nome?: string;
   role: 'super_admin' | 'tenant_admin' | 'admin' | 'director' | 'docente' | 'pai' | 'estudante' | 'finance' | string;
   tenant_id: string;
   must_reset_password?: boolean;
@@ -408,6 +409,8 @@ export async function resolveUserAuthorizationFromFirestore(decoded: any): Promi
   let resolvedRole = claimRole;
   let resolvedTenant = claimTenant;
   let mustReset = claimMustReset;
+  let resolvedNome = String(decoded.name || decoded.displayName || '').trim();
+  if (resolvedNome.includes('@')) resolvedNome = '';
 
   try {
     const [
@@ -452,16 +455,23 @@ export async function resolveUserAuthorizationFromFirestore(decoded: any): Promi
       const sData = superByUidSnap.data();
       if (sData?.ativo !== false && sData?.active !== false) {
         isActiveSuperAdmin = true;
+        if (!resolvedNome && sData?.nome && !String(sData.nome).includes('@')) {
+          resolvedNome = String(sData.nome).trim();
+        }
       }
     }
 
     if (!isActiveSuperAdmin && superByEmailSnap && !superByEmailSnap.empty) {
-      const hasActiveSuperDoc = superByEmailSnap.docs.some((d: any) => {
+      const activeSuperDoc = superByEmailSnap.docs.find((d: any) => {
         const sData = d.data();
         return sData?.ativo !== false && sData?.active !== false;
       });
-      if (hasActiveSuperDoc) {
+      if (activeSuperDoc) {
         isActiveSuperAdmin = true;
+        const sNome = activeSuperDoc.data()?.nome;
+        if (!resolvedNome && sNome && !String(sNome).includes('@')) {
+          resolvedNome = String(sNome).trim();
+        }
       }
     }
 
@@ -478,6 +488,13 @@ export async function resolveUserAuthorizationFromFirestore(decoded: any): Promi
       });
       const anyActiveDoc = usersByEmailSnap.docs.find((d: any) => d.data()?.ativo !== false);
       matchedUserData = (activeSuperUserDoc || anyActiveDoc || usersByEmailSnap.docs[0]).data();
+    }
+
+    if (matchedUserData) {
+      const candidateNome = String(matchedUserData.nome || matchedUserData.name || '').trim();
+      if (candidateNome && !candidateNome.includes('@')) {
+        resolvedNome = candidateNome;
+      }
     }
 
     if (!isActiveSuperAdmin && matchedUserData) {
@@ -519,12 +536,13 @@ export async function resolveUserAuthorizationFromFirestore(decoded: any): Promi
         throw disErr;
       }
 
-      let supAgentData: any = null;
+      let supAgentDoc: any = null;
       if (supUidSnap && !supUidSnap.empty) {
-        supAgentData = supUidSnap.docs.find((d: any) => d.data()?.tipo !== 'ia')?.data() || supUidSnap.docs[0].data();
+        supAgentDoc = supUidSnap.docs.find((d: any) => d.data()?.tipo !== 'ia') || supUidSnap.docs[0];
       } else if (supEmailSnap && !supEmailSnap.empty) {
-        supAgentData = supEmailSnap.docs.find((d: any) => d.data()?.tipo !== 'ia')?.data() || supEmailSnap.docs[0].data();
+        supAgentDoc = supEmailSnap.docs.find((d: any) => d.data()?.tipo !== 'ia') || supEmailSnap.docs[0];
       }
+      const supAgentData = supAgentDoc ? supAgentDoc.data() : null;
       if (supAgentData && supAgentData.tipo !== 'ia') {
         if (supAgentData.estado && supAgentData.estado !== 'activo') {
           const disErr: any = new Error('A conta de atendimento foi desativada, suspensa ou arquivada.');
@@ -533,12 +551,45 @@ export async function resolveUserAuthorizationFromFirestore(decoded: any): Promi
         }
         resolvedRole = 'suporte';
         resolvedTenant = String(supAgentData.tenant_id || resolvedTenant || 'global');
-        mustReset = mustReset || Boolean(supAgentData.must_reset_password);
+        if (!resolvedNome && supAgentData.nome && !String(supAgentData.nome).includes('@')) {
+          resolvedNome = String(supAgentData.nome).trim();
+        }
+
+        // Reconcile stale support_agents.must_reset_password if user already completed password reset in users doc
+        const userResetDone = Boolean(
+          matchedUserData &&
+            matchedUserData.mustChangePassword === false &&
+            matchedUserData.requer_alteracao_senha === false &&
+            matchedUserData.passwordLastChangedAt
+        );
+        const agentCredResetMs = supAgentData.credenciais_redefinidas_em
+          ? new Date(supAgentData.credenciais_redefinidas_em).getTime() || 0
+          : 0;
+        const userPwdChangedMs =
+          typeof matchedUserData?.passwordLastChangedAt?.toMillis === 'function'
+            ? matchedUserData.passwordLastChangedAt.toMillis()
+            : matchedUserData?.passwordLastChangedAt
+            ? new Date(matchedUserData.passwordLastChangedAt).getTime() || 0
+            : 0;
+        const effectiveSupMustReset =
+          Boolean(supAgentData.must_reset_password) &&
+          (!userResetDone || (agentCredResetMs > 0 && agentCredResetMs > userPwdChangedMs));
+
+        mustReset = mustReset || effectiveSupMustReset;
+
+        if (!effectiveSupMustReset && supAgentData.must_reset_password && supAgentDoc?.ref) {
+          supAgentDoc.ref
+            .set({ must_reset_password: false, updated_at: new Date().toISOString() }, { merge: true })
+            .catch(() => {});
+        }
       } else if (assistData && assistData.activo !== false) {
         resolvedRole = 'suporte';
         resolvedTenant = Array.isArray(assistData.instituicoes) && assistData.instituicoes.length > 0
           ? String(assistData.instituicoes[0])
           : 'global';
+        if (!resolvedNome && assistData.nome && !String(assistData.nome).includes('@')) {
+          resolvedNome = String(assistData.nome).trim();
+        }
       }
     }
   } catch (err: any) {
@@ -556,6 +607,7 @@ export async function resolveUserAuthorizationFromFirestore(decoded: any): Promi
   const user: AuthenticatedUser = {
     uid,
     email,
+    ...(resolvedNome ? { nome: resolvedNome } : {}),
     role: isActiveSuperAdmin ? 'super_admin' : resolvedRole || 'estudante',
     tenant_id: isActiveSuperAdmin ? 'super-admin' : resolvedTenant || 'default',
     must_reset_password: isActiveSuperAdmin ? false : mustReset,
@@ -593,6 +645,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         req.user = {
           uid: session.userId,
           email: session.email,
+          ...(session.nome ? { nome: session.nome } : {}),
           role: session.role,
           tenant_id: session.tenantId,
           must_reset_password: Boolean(session.must_reset_password),
@@ -602,6 +655,13 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
           userId: req.user.uid,
           role: req.user.role,
         });
+        if (req.user.must_reset_password && !req.path.includes('/password/change') && !req.path.includes('/auth/session/logout')) {
+          return res.status(403).json({
+            code: 'must_reset_password',
+            message: 'Redefinição de senha obrigatória no primeiro acesso antes de prosseguir.',
+            requestId: req.requestId,
+          });
+        }
         return next();
       }
     }
@@ -674,6 +734,7 @@ export async function optionalAuth(req: Request, res: Response, next: NextFuncti
         req.user = {
           uid: session.userId,
           email: session.email,
+          ...(session.nome ? { nome: session.nome } : {}),
           role: (session.role as string) || 'estudante',
           tenant_id: (session.tenantId as string) || 'default',
           must_reset_password: Boolean(session.must_reset_password),

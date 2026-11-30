@@ -8,7 +8,7 @@
  */
 
 import { Express, NextFunction, Request, Response } from 'express';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, type AuthenticatedUser } from '../middleware/auth';
 import { resolveSupportContextForUser, requireSupportPermission } from '../middleware/supportAuth';
 import { createTenantRateLimiter } from '../middleware/tenantRateLimiter';
 import { verifyCsrfToken } from '../security/authManager';
@@ -34,7 +34,34 @@ import {
   updateSupportTicketStatus,
   uploadSupportAttachment,
 } from '../services/supportTicketService';
+import { isSandboxTenantOwnedByContext } from '../services/supportSandboxService';
 import type { SupportTicketPriority, SupportTicketStatus } from '../../src/types';
+
+async function resolveEffectivePortalUser(req: Request): Promise<AuthenticatedUser> {
+  const baseUser = req.user!;
+  const rawSandbox =
+    (typeof req.headers['x-sandbox-tenant-id'] === 'string' && req.headers['x-sandbox-tenant-id'].trim()) ||
+    (typeof req.query.sandbox_tenant_id === 'string' && req.query.sandbox_tenant_id.trim()) ||
+    '';
+
+  if (!rawSandbox) {
+    return baseUser;
+  }
+
+  const supportCtx = await resolveSupportContextForUser(baseUser).catch(() => null);
+  if (!supportCtx || (!supportCtx.isSuperAdmin && (!supportCtx.agent || supportCtx.agent.estado !== 'activo'))) {
+    throw new Error('SANDBOX_FORBIDDEN');
+  }
+  if (!isSandboxTenantOwnedByContext(rawSandbox, supportCtx)) {
+    throw new Error('SANDBOX_FORBIDDEN');
+  }
+
+  return {
+    ...baseUser,
+    tenant_id: rawSandbox,
+    role: 'admin',
+  };
+}
 
 function enforceCsrfForSessionCookie(req: Request, res: Response, next: NextFunction): any {
   const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
@@ -290,9 +317,13 @@ export function registerSupportTicketRoutes(app: Express): void {
     requireAuth,
     async (req: Request, res: Response): Promise<any> => {
       try {
-        const data = await getSupportPortalMeta(req.user?.tenant_id);
+        const effectiveUser = await resolveEffectivePortalUser(req);
+        const data = await getSupportPortalMeta(effectiveUser.tenant_id);
         return res.json(data);
       } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
+        }
         return res.status(500).json({ error: err.message || 'Erro ao carregar departamentos e categorias de suporte.' });
       }
     }
@@ -303,7 +334,8 @@ export function registerSupportTicketRoutes(app: Express): void {
     requireAuth,
     async (req: Request, res: Response): Promise<any> => {
       try {
-        const data = await listPortalTicketsForUser(req.user!, {
+        const effectiveUser = await resolveEffectivePortalUser(req);
+        const data = await listPortalTicketsForUser(effectiveUser, {
           estado: (req.query.estado as SupportTicketStatus | 'todos') || 'todos',
           scope: req.query.scope === 'tenant' ? 'tenant' : 'own',
           q: typeof req.query.q === 'string' ? req.query.q : '',
@@ -312,6 +344,9 @@ export function registerSupportTicketRoutes(app: Express): void {
         });
         return res.json(data);
       } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
+        }
         return handleTicketError(err, res, 'Erro ao listar solicitações.');
       }
     }
@@ -331,20 +366,24 @@ export function registerSupportTicketRoutes(app: Express): void {
         });
       }
       try {
+        const effectiveUser = await resolveEffectivePortalUser(req);
         const headerIdem =
           typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : undefined;
         const created = await createSupportTicket(
           {
             ...parsed.data,
-            tenant_id: req.user!.tenant_id,
+            tenant_id: effectiveUser.tenant_id,
             canal: 'portal',
             idempotencyKey: parsed.data.idempotencyKey || headerIdem,
           },
-          req.user!,
+          effectiveUser,
           getClientMeta(req)
         );
         return res.status(created.idempotent ? 200 : 201).json(created);
       } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
+        }
         return handleTicketError(err, res, 'Erro ao abrir solicitação de suporte.');
       }
     }
@@ -355,10 +394,11 @@ export function registerSupportTicketRoutes(app: Express): void {
     requireAuth,
     async (req: Request, res: Response): Promise<any> => {
       try {
+        const effectiveUser = await resolveEffectivePortalUser(req);
         // Note: explicitly pass supportContext = null so portal view NEVER leaks internal notes
         const detail = await getSupportTicketDetail({
           ticketId: req.params.id,
-          caller: req.user!,
+          caller: effectiveUser,
           supportContext: null,
         });
         if (!detail) {
@@ -366,6 +406,9 @@ export function registerSupportTicketRoutes(app: Express): void {
         }
         return res.json(detail);
       } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
+        }
         return handleTicketError(err, res, 'Erro ao carregar solicitação.');
       }
     }
@@ -385,6 +428,7 @@ export function registerSupportTicketRoutes(app: Express): void {
         });
       }
       try {
+        const effectiveUser = await resolveEffectivePortalUser(req);
         const headerIdem =
           typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : undefined;
         const result = await addSupportTicketMessage({
@@ -392,7 +436,7 @@ export function registerSupportTicketRoutes(app: Express): void {
           conteudo: parsed.data.conteudo,
           tipo: 'mensagem', // Portal users are strictly locked to public messages
           anexos: parsed.data.anexos,
-          caller: req.user!,
+          caller: effectiveUser,
           supportContext: null,
           idempotencyKey: parsed.data.idempotencyKey || headerIdem,
           meta: getClientMeta(req),
@@ -402,6 +446,9 @@ export function registerSupportTicketRoutes(app: Express): void {
         }
         return res.status(result.idempotent ? 200 : 201).json(result);
       } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
+        }
         return handleTicketError(err, res, 'Erro ao enviar resposta.');
       }
     }
@@ -414,12 +461,13 @@ export function registerSupportTicketRoutes(app: Express): void {
     ticketWriteLimiter,
     async (req: Request, res: Response): Promise<any> => {
       try {
+        const effectiveUser = await resolveEffectivePortalUser(req);
         const motivo = typeof req.body?.motivo === 'string' ? req.body.motivo.trim().slice(0, 500) : '';
         const ticket = await updateSupportTicketStatus({
           ticketId: req.params.id,
           estado: 'reaberto',
           motivo,
-          caller: req.user!,
+          caller: effectiveUser,
           supportContext: null,
           meta: getClientMeta(req),
         });
@@ -428,6 +476,9 @@ export function registerSupportTicketRoutes(app: Express): void {
         }
         return res.json({ ticket });
       } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
+        }
         return handleTicketError(err, res, 'Erro ao reabrir solicitação.');
       }
     }
@@ -447,17 +498,21 @@ export function registerSupportTicketRoutes(app: Express): void {
         });
       }
       try {
+        const effectiveUser = await resolveEffectivePortalUser(req);
         const result = await submitSupportTicketRating({
           ticketId: req.params.id,
           nota: parsed.data.nota,
           comentario: parsed.data.comentario,
-          caller: req.user!,
+          caller: effectiveUser,
         });
         if (!result) {
           return res.status(404).json({ error: 'Solicitação não encontrada.' });
         }
         return res.status(201).json(result);
       } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
+        }
         return handleTicketError(err, res, 'Erro ao registar avaliação.');
       }
     }
@@ -481,9 +536,13 @@ export function registerSupportTicketRoutes(app: Express): void {
         });
       }
       try {
-        const attachment = await uploadSupportAttachment(parsed.data, req.user!);
+        const effectiveUser = await resolveEffectivePortalUser(req);
+        const attachment = await uploadSupportAttachment(parsed.data, effectiveUser);
         return res.status(201).json({ attachment });
       } catch (err: any) {
+        if (err?.message === 'SANDBOX_FORBIDDEN') {
+          return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
+        }
         return res.status(400).json({ error: err.message || 'Falha ao carregar anexo.' });
       }
     }

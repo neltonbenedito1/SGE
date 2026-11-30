@@ -104,7 +104,8 @@ import {
   Bot,
   Inbox,
   GitBranch,
-  BarChart3
+  BarChart3,
+  FlaskConical
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -114,6 +115,10 @@ import {
   getUserSessionCookie,
   saveSettingIfAllowed
 } from '../lib/cookies';
+import {
+  isProductionTenantRecord,
+  normalizeSuperAdminTab,
+} from '../lib/portalNavigation';
 const CookiePolicyModal = lazyWithRetry(
   () => import('./CookiePolicyModal').then((m) => ({ default: m.CookiePolicyModal })),
   'CookiePolicyModal'
@@ -133,6 +138,10 @@ const FaqManagementModule = lazyWithRetry(
 const AssistantManagementModule = lazyWithRetry(
   () => import('./superadmin/AssistantManagementModule').then((m) => ({ default: m.AssistantManagementModule })),
   'AssistantManagementModule'
+);
+const SupportSandboxModule = lazyWithRetry(
+  () => import('./superadmin/SupportSandboxModule').then((m) => ({ default: m.SupportSandboxModule })),
+  'SupportSandboxModule'
 );
 import type { AssistantSubTab, SupportContextSnapshot } from './superadmin/AssistantManagementModule';
 import { SearchableDropdown } from './SearchableDropdown';
@@ -231,49 +240,27 @@ export default function SuperAdminPortal({
     | 'assistant_tickets'
     | 'assistant_distribution'
     | 'assistant_analytics'
-  >(() => {
-    const saved = getCookie('last_module');
-    const isAssistantTab =
-      saved === 'assistant_overview' ||
-      saved === 'assistant_team' ||
-      saved === 'assistant_ai' ||
-      saved === 'assistant_tickets' ||
-      saved === 'assistant_distribution' ||
-      saved === 'assistant_analytics';
-    const isFaqTab =
-      saved === 'faq_overview' ||
-      saved === 'faq_questions' ||
-      saved === 'faq_categories' ||
-      saved === 'faq_articles' ||
-      saved === 'faq_publishing';
-
-    if (isSupportStaffOnly) {
-      if (isAssistantTab || isFaqTab) return saved as any;
-      return 'assistant_overview';
-    }
-
-    if (
-      saved === 'dashboard' ||
-      saved === 'tenants' ||
-      saved === 'plans' ||
-      saved === 'payments' ||
-      saved === 'logs' ||
-      saved === 'smtp' ||
-      saved === 'seder_administracao' ||
-      saved === 'observabilidade' ||
-      isFaqTab ||
-      isAssistantTab
-    ) {
-      return saved as any;
-    }
-    return 'dashboard';
-  });
+    | 'sandbox_test'
+  >(() =>
+    normalizeSuperAdminTab(getCookie('last_module'), {
+      isSupportStaffOnly,
+      canManageFaq: false,
+    }) as any
+  );
 
   const currentUserEmail = auth.currentUser?.email || getUserSessionCookie()?.email || 'superadmin@sysedu.mz';
 
   useEffect(() => {
+    const normalized = normalizeSuperAdminTab(activeTab, {
+      isSupportStaffOnly: isEffectiveSupportOnly,
+      canManageFaq: Boolean(supportMe?.permissions?.gerir_faq),
+    });
+    if (normalized !== activeTab) {
+      setActiveTab(normalized as any);
+      return;
+    }
     saveLastModule(activeTab);
-  }, [activeTab]);
+  }, [activeTab, isEffectiveSupportOnly, supportMe?.permissions?.gerir_faq]);
 
   useEffect(() => {
     const handleCmdNav = (e: Event) => {
@@ -346,6 +333,14 @@ export default function SuperAdminPortal({
   const [systemEscolasCount, setSystemEscolasCount] = useState<number>(0);
   const [systemUsersCount, setSystemUsersCount] = useState<number>(0);
   const [systemEstudantesCount, setSystemEstudantesCount] = useState<number>(0);
+  const [liveTicketStats, setLiveTicketStats] = useState<{
+    total: number;
+    abertos: number;
+    emAtendimento: number;
+    pendentes: number;
+    resolvidos: number;
+  }>({ total: 0, abertos: 0, emAtendimento: 0, pendentes: 0, resolvidos: 0 });
+  const [lastRealtimeSyncAt, setLastRealtimeSyncAt] = useState<string>('');
   const [globalSmtp, setGlobalSmtp] = useState<SmtpConfig>(() => {
     try {
       const localSmtps = localDb.getSmtpConfigs();
@@ -1038,9 +1033,9 @@ export default function SuperAdminPortal({
       const hasMoreT = tenantsSnap.docs.length > 100;
       const tenantDocs = hasMoreT ? tenantsSnap.docs.slice(0, 100) : tenantsSnap.docs;
       tenantDocs.forEach((d) => {
-        const t = d.data() as Tenant;
-        if (!t.deleted_at) {
-          tenantsList.push({ ...t, id: d.id });
+        const t = { ...(d.data() as Tenant), id: d.id };
+        if (isProductionTenantRecord(t)) {
+          tenantsList.push(t);
         }
       });
       setTenantsCursor(hasMoreT && tenantDocs.length > 0 ? tenantDocs[tenantDocs.length - 1] : null);
@@ -1051,7 +1046,7 @@ export default function SuperAdminPortal({
     // Merge with temporary tenants
     const tempTenants = localDb.getTenants();
     tempTenants.forEach(tt => {
-      if (!tenantsList.some(t => t.id === tt.id)) {
+      if (isProductionTenantRecord(tt) && !tenantsList.some(t => t.id === tt.id)) {
         tenantsList.push(tt);
       }
     });
@@ -1201,41 +1196,211 @@ export default function SuperAdminPortal({
     setHasLoadedOnce(true);
   }
 
-  useEffect(() => {
-    let active = true;
-    async function loadSupportContext() {
-      try {
-        const headers: Record<string, string> = {};
-        const csrfToken = getCookie('sysedu_csrf_token') || localStorage.getItem('sysedu_csrf_token') || '';
-        const sessId = getCookie('sysedu_session_id') || localStorage.getItem('sysedu_session_id') || '';
-        if (csrfToken) headers['x-csrf-token'] = csrfToken;
-        if (sessId) headers['x-session-id'] = sessId;
-        if (auth.currentUser) {
-          const idToken = await auth.currentUser.getIdToken().catch(() => '');
-          if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
-        }
-        const res = await fetch('/api/superadmin/assistant/me', { headers, credentials: 'include' });
-        if (res.ok && active) {
-          const data: SupportContextSnapshot = await res.json();
-          setSupportMe(data);
-          if (!data.isSuperAdmin && !String(activeTab).startsWith('assistant_') && !(data.permissions?.gerir_faq && String(activeTab).startsWith('faq_'))) {
-            setActiveTab('assistant_overview');
+  const loadSupportContext = useCallback(async () => {
+    try {
+      const headers: Record<string, string> = {};
+      const csrfToken = getCookie('sysedu_csrf_token') || localStorage.getItem('sysedu_csrf_token') || '';
+      const sessId = getCookie('sysedu_session_id') || localStorage.getItem('sysedu_session_id') || '';
+      if (csrfToken) headers['x-csrf-token'] = csrfToken;
+      if (sessId) headers['x-session-id'] = sessId;
+      if (auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken().catch(() => '');
+        if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+      }
+      const res = await fetch('/api/superadmin/assistant/me', { headers, credentials: 'include' });
+      if (res.ok) {
+        const data: SupportContextSnapshot = await res.json();
+        setSupportMe(data);
+        if (!data.isSuperAdmin) {
+          const normalized = normalizeSuperAdminTab(activeTab, {
+            isSupportStaffOnly: true,
+            canManageFaq: Boolean(data.permissions?.gerir_faq),
+          });
+          if (normalized !== activeTab) {
+            setActiveTab(normalized as any);
           }
         }
-      } catch {}
-    }
+      }
+    } catch {}
+  }, [activeTab]);
 
-    loadSupportContext();
+  useEffect(() => {
+    void loadSupportContext();
     if (isSupportStaffOnly) {
       setLoading(false);
       setHasLoadedOnce(true);
     } else {
       loadData();
     }
-    return () => {
-      active = false;
-    };
   }, [isSupportStaffOnly]);
+
+  // Real-time Firestore subscriptions for SuperAdmin Dashboard & Operational KPIs
+  useEffect(() => {
+    if (isSupportStaffOnly || isEffectiveSupportOnly) return;
+
+    const markSynced = () => setLastRealtimeSyncAt(new Date().toISOString());
+    const isSandboxScopedDoc = (data: Record<string, any>) => {
+      const tid = String(data?.tenant_id || data?.tenantId || '');
+      return tid.startsWith('sandbox_staff_') || data?.is_sandbox === true;
+    };
+
+    const unsubTenants = onSnapshot(
+      query(collection(db, 'tenants'), limit(250)),
+      (snap) => {
+        const nextList: Tenant[] = [];
+        snap.forEach((d) => {
+          const t = { ...(d.data() as Tenant), id: d.id };
+          if (isProductionTenantRecord(t)) {
+            nextList.push(t);
+          }
+        });
+        const localExtras = localDb.getTenants();
+        localExtras.forEach((lt) => {
+          if (isProductionTenantRecord(lt) && !nextList.some((x) => x.id === lt.id)) {
+            nextList.push(lt);
+          }
+        });
+        setTenants(nextList);
+        setHasLoadedOnce(true);
+        setLoading(false);
+        markSynced();
+      },
+      (err) => console.warn('[RealtimeDashboard] tenants listener notice:', err?.message || err)
+    );
+
+    const unsubPlans = onSnapshot(
+      query(collection(db, 'planos'), limit(50)),
+      (snap) => {
+        if (!snap.empty) {
+          const list: Plano[] = [];
+          snap.forEach((d) => list.push({ ...(d.data() as Plano), id: d.id }));
+          setPlans(list);
+          markSynced();
+        }
+      },
+      (err) => console.warn('[RealtimeDashboard] planos listener notice:', err?.message || err)
+    );
+
+    const unsubPayments = onSnapshot(
+      query(collection(db, 'pagamentos'), limit(250)),
+      (snap) => {
+        const nextList: Pagamento[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Pagamento;
+          if (!String(data?.tenant_id || '').startsWith('sandbox_staff_')) {
+            nextList.push({ ...data, id: d.id });
+          }
+        });
+        const localPays = localDb.getPayments();
+        localPays.forEach((lp) => {
+          if (!String(lp?.tenant_id || '').startsWith('sandbox_staff_') && !nextList.some((x) => x.id === lp.id)) {
+            nextList.push(lp);
+          }
+        });
+        setPayments(nextList);
+        markSynced();
+      },
+      (err) => console.warn('[RealtimeDashboard] pagamentos listener notice:', err?.message || err)
+    );
+
+    const unsubLogs = onSnapshot(
+      query(collection(db, 'log_admins'), orderBy('timestamp', 'desc'), limit(100)),
+      (snap) => {
+        const nextList: LogAdmin[] = [];
+        snap.forEach((d) => {
+          const raw = d.data() as Record<string, any>;
+          const data = raw as LogAdmin;
+          if (
+            !String(raw?.tenant_id || '').startsWith('sandbox_staff_') &&
+            !String(data?.entidade_id || '').startsWith('sandbox_staff_')
+          ) {
+            nextList.push({ ...data, id: d.id });
+          }
+        });
+        nextList.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        setLogs(nextList);
+        markSynced();
+      },
+      (err) => console.warn('[RealtimeDashboard] logs listener notice:', err?.message || err)
+    );
+
+    const unsubEscolas = onSnapshot(
+      query(collection(db, 'escolas'), limit(2000)),
+      (snap) => {
+        let count = 0;
+        snap.forEach((d) => {
+          const data = d.data() || {};
+          if (!data.deleted_at && !isSandboxScopedDoc(data)) count++;
+        });
+        setSystemEscolasCount(count);
+        markSynced();
+      },
+      (err) => console.warn('[RealtimeDashboard] escolas listener notice:', err?.message || err)
+    );
+
+    const unsubUsers = onSnapshot(
+      query(collection(db, 'users'), limit(3000)),
+      (snap) => {
+        let count = 0;
+        snap.forEach((d) => {
+          const data = d.data() || {};
+          if (!data.deleted_at && data.ativo !== false && !isSandboxScopedDoc(data)) count++;
+        });
+        setSystemUsersCount(count);
+        markSynced();
+      },
+      (err) => console.warn('[RealtimeDashboard] users listener notice:', err?.message || err)
+    );
+
+    const unsubEstudantes = onSnapshot(
+      query(collection(db, 'estudantes'), limit(5000)),
+      (snap) => {
+        let count = 0;
+        snap.forEach((d) => {
+          const data = d.data() || {};
+          if (!data.deleted_at && !isSandboxScopedDoc(data)) count++;
+        });
+        setSystemEstudantesCount(count);
+        markSynced();
+      },
+      (err) => console.warn('[RealtimeDashboard] estudantes listener notice:', err?.message || err)
+    );
+
+    const unsubTickets = onSnapshot(
+      query(collection(db, 'support_tickets'), limit(1000)),
+      (snap) => {
+        let total = 0;
+        let abertos = 0;
+        let emAtendimento = 0;
+        let pendentes = 0;
+        let resolvidos = 0;
+        snap.forEach((d) => {
+          const data = d.data() || {};
+          if (isSandboxScopedDoc(data)) return;
+          total++;
+          const st = String(data.estado || 'aberto');
+          if (st === 'aberto' || st === 'reaberto') abertos++;
+          else if (st === 'em_atendimento') emAtendimento++;
+          else if (st === 'pendente') pendentes++;
+          else if (st === 'resolvido') resolvidos++;
+        });
+        setLiveTicketStats({ total, abertos, emAtendimento, pendentes, resolvidos });
+        markSynced();
+      },
+      (err) => console.warn('[RealtimeDashboard] support_tickets listener notice:', err?.message || err)
+    );
+
+    return () => {
+      unsubTenants();
+      unsubPlans();
+      unsubPayments();
+      unsubLogs();
+      unsubEscolas();
+      unsubUsers();
+      unsubEstudantes();
+      unsubTickets();
+    };
+  }, [isSupportStaffOnly, isEffectiveSupportOnly]);
 
   const isBackgroundSyncRunningRef = useRef(false);
   const lastBackgroundSyncAtRef = useRef(0);
@@ -1247,6 +1412,7 @@ export default function SuperAdminPortal({
 
     async function runBackgroundSyncAndQueue(force = false) {
       if (cancelled || isBackgroundSyncRunningRef.current) return;
+      if (isSupportStaffOnly || isEffectiveSupportOnly) return;
       if (isFirestoreQuotaExhausted()) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -1361,8 +1527,8 @@ export default function SuperAdminPortal({
       const docsPage = hasMoreT ? snap.docs.slice(0, 100) : snap.docs;
       const more: Tenant[] = [];
       docsPage.forEach((d) => {
-        const t = d.data() as Tenant;
-        if (!t.deleted_at) more.push({ ...t, id: d.id });
+        const t = { ...(d.data() as Tenant), id: d.id };
+        if (isProductionTenantRecord(t)) more.push(t);
       });
       setTenants(prev => {
         const seen = new Set(prev.map(x => x.id));
@@ -1402,25 +1568,134 @@ export default function SuperAdminPortal({
     }
   };
 
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifInitializedRef = useRef(false);
+
   useEffect(() => {
-    const q = query(
+    notifInitializedRef.current = false;
+    seenNotifIdsRef.current = new Set();
+
+    const cleanEmail = String(
+      supportMe?.agent?.email || supportMe?.user?.email || currentUserEmail || ''
+    )
+      .trim()
+      .toLowerCase();
+
+    const mergeAndPublish = (byIdBucket: Map<string, Notificacao>, byEmailBucket: Map<string, Notificacao>) => {
+      const merged = new Map<string, Notificacao>();
+      for (const [id, docItem] of byIdBucket.entries()) merged.set(id, docItem);
+      for (const [id, docItem] of byEmailBucket.entries()) merged.set(id, docItem);
+
+      const list = Array.from(merged.values()).filter((item) => {
+        if (isEffectiveSupportOnly) {
+          const dId = String(item.destinatario_id || '');
+          const dRole = String((item as any).destinatario_role || '');
+          if (dId === 'super_admin' || dRole === 'super_admin') return false;
+        }
+        return true;
+      });
+
+      list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+      if (!notifInitializedRef.current) {
+        list.forEach((n) => seenNotifIdsRef.current.add(n.id));
+        notifInitializedRef.current = true;
+      } else {
+        for (const n of list) {
+          if (!seenNotifIdsRef.current.has(n.id)) {
+            seenNotifIdsRef.current.add(n.id);
+            if (!n.lido) {
+              const nTipo = String(n.tipo || '');
+              const toastType =
+                nTipo === 'sucesso' ? 'sucesso' : nTipo === 'urgente' || nTipo === 'alerta' ? 'erro' : 'info';
+              showSystemNotification(n.titulo ? `${n.titulo}: ${n.mensagem}` : n.mensagem, toastType);
+            }
+          }
+        }
+      }
+
+      setNotifications(list.slice(0, 50));
+    };
+
+    const byIdBucket = new Map<string, Notificacao>();
+    const byEmailBucket = new Map<string, Notificacao>();
+
+    let recipientIds: string[];
+    if (isEffectiveSupportOnly) {
+      const sessionCookie = getUserSessionCookie();
+      recipientIds = Array.from(
+        new Set(
+          [
+            auth.currentUser?.uid,
+            sessionCookie?.id,
+            supportMe?.user?.uid,
+            supportMe?.agent?.uid,
+            supportMe?.agent?.id,
+            'suporte',
+            'todos',
+          ].filter((v): v is string => Boolean(v && String(v).trim()))
+        )
+      ).slice(0, 10);
+    } else {
+      recipientIds = ['super_admin', 'todos'];
+    }
+
+    const qById = query(
       collection(db, 'notificacoes'),
-      where('destinatario_id', 'in', ['super_admin', 'todos']),
+      where('destinatario_id', 'in', recipientIds),
       limit(50)
     );
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const list: Notificacao[] = [];
-      snapshot.forEach((d) => {
-        const data = d.data();
-        list.push({ ...data, id: d.id } as Notificacao);
-      });
-      list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-      setNotifications(list);
-    }, (error) => {
-      console.warn("Notice listening to notifications:", error?.message || error);
-    });
-    return () => unsubscribe();
-  }, []);
+
+    const unsubById = onSnapshot(
+      qById,
+      (snapshot) => {
+        byIdBucket.clear();
+        snapshot.forEach((d) => {
+          byIdBucket.set(d.id, { ...d.data(), id: d.id } as Notificacao);
+        });
+        mergeAndPublish(byIdBucket, byEmailBucket);
+      },
+      (error) => {
+        console.warn('Notice listening to notifications:', error?.message || error);
+      }
+    );
+
+    let unsubByEmail: (() => void) | null = null;
+    if (isEffectiveSupportOnly && cleanEmail && cleanEmail.includes('@')) {
+      const qByEmail = query(
+        collection(db, 'notificacoes'),
+        where('destinatario_email', '==', cleanEmail),
+        limit(50)
+      );
+      unsubByEmail = onSnapshot(
+        qByEmail,
+        (snapshot) => {
+          byEmailBucket.clear();
+          snapshot.forEach((d) => {
+            byEmailBucket.set(d.id, { ...d.data(), id: d.id } as Notificacao);
+          });
+          mergeAndPublish(byIdBucket, byEmailBucket);
+        },
+        (error) => {
+          console.warn('Notice listening to email notifications:', error?.message || error);
+        }
+      );
+    }
+
+    return () => {
+      unsubById();
+      if (unsubByEmail) unsubByEmail();
+    };
+  }, [
+    isEffectiveSupportOnly,
+    supportMe?.user?.uid,
+    supportMe?.user?.email,
+    supportMe?.agent?.uid,
+    supportMe?.agent?.id,
+    supportMe?.agent?.email,
+    currentUserEmail,
+    showSystemNotification,
+  ]);
 
   async function markNotificationAsRead(id: string) {
     try {
@@ -2550,11 +2825,12 @@ export default function SuperAdminPortal({
     }
   }
 
-  // Aggregate Metrics for Dashboard
-  const activeTenants = tenants.filter(t => t.status === 'ativo').length;
-  const suspendedTenants = tenants.filter(t => t.status === 'suspenso').length;
+  // Aggregate Metrics for Dashboard (production tenants only, excluding sandboxes)
+  const productionTenants = useMemo(() => tenants.filter(isProductionTenantRecord), [tenants]);
+  const activeTenants = productionTenants.filter(t => t.status === 'ativo').length;
+  const suspendedTenants = productionTenants.filter(t => t.status === 'suspenso').length;
   const totalRevenue = payments
-    .filter(p => p.status === 'Pago')
+    .filter(p => p.status === 'Pago' && !String(p.tenant_id || '').startsWith('sandbox_staff_'))
     .reduce((sum, p) => sum + p.valor, 0);
 
   // Dynamic monthly revenue calculation from real payments
@@ -2598,7 +2874,7 @@ export default function SuperAdminPortal({
   // Filter Tenants list (memoizado com debounce)
   const filteredTenants = useMemo(() => {
     const q = debouncedSearchTerm.trim().toLowerCase();
-    return tenants.filter(t => {
+    return productionTenants.filter(t => {
       const matchesSearch =
         !q ||
         t.nome.toLowerCase().includes(q) ||
@@ -2607,7 +2883,7 @@ export default function SuperAdminPortal({
       const matchesPlan = planFilter === 'todos' || t.plano_id === planFilter;
       return matchesSearch && matchesStatus && matchesPlan;
     });
-  }, [tenants, debouncedSearchTerm, statusFilter, planFilter]);
+  }, [productionTenants, debouncedSearchTerm, statusFilter, planFilter]);
 
   const renderMenuItem = (tab: string, label: string, icon: React.ReactNode) => {
     const isActive = activeTab === tab;
@@ -2895,6 +3171,8 @@ export default function SuperAdminPortal({
             renderMenuItem('assistant_distribution', t('assistant.nav_distribution'), <GitBranch className="w-4.5 h-4.5" />)}
           {(!isEffectiveSupportOnly || supportMe?.permissions?.consultar_analytics) &&
             renderMenuItem('assistant_analytics', t('assistant.nav_analytics'), <BarChart3 className="w-4.5 h-4.5" />)}
+          {(!isEffectiveSupportOnly || supportMe?.permissions?.visualizar !== false) &&
+            renderMenuItem('sandbox_test', t('assistant.nav_sandbox'), <FlaskConical className="w-4.5 h-4.5 text-emerald-400" />)}
 
           {!isEffectiveSupportOnly && (
             <>
@@ -2934,8 +3212,9 @@ export default function SuperAdminPortal({
               onClick={() => setIsCookiePolicyOpen(true)}
               className="p-2 bg-slate-900/80 hover:bg-slate-800 text-indigo-400 rounded-xl transition-colors cursor-pointer shrink-0 border border-slate-800"
               title="Política de Cookies"
+              aria-label="Política de Cookies"
             >
-              
+              <ShieldCheck className="w-4 h-4" />
             </button>
           )}
 
@@ -2988,7 +3267,13 @@ export default function SuperAdminPortal({
               {activeTab === 'assistant_tickets' && t('assistant.tickets_title')}
               {activeTab === 'assistant_distribution' && t('assistant.distribution_title')}
               {activeTab === 'assistant_analytics' && t('assistant.analytics_title')}
+              {activeTab === 'sandbox_test' && t('assistant.sandbox_title')}
             </h1>
+            {activeTab === 'dashboard' && lastRealtimeSyncAt && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+                Dados em tempo real • Atualizado às {new Date(lastRealtimeSyncAt).toLocaleTimeString('pt-PT')}
+              </p>
+            )}
           </div>
           
           <div className="flex gap-4 shrink-0 items-center">
@@ -3096,15 +3381,17 @@ export default function SuperAdminPortal({
                             Ler tudo
                           </button>
                         )}
-                        <button
-                          onClick={() => {
-                            setIsSendNotifModalOpen(true);
-                            setIsNotifDropdownOpen(false);
-                          }}
-                          className="text-[10px] text-emerald-600 hover:text-emerald-800 font-bold font-sans cursor-pointer"
-                        >
-                          Enviar
-                        </button>
+                        {!isEffectiveSupportOnly && (
+                          <button
+                            onClick={() => {
+                              setIsSendNotifModalOpen(true);
+                              setIsNotifDropdownOpen(false);
+                            }}
+                            className="text-[10px] text-emerald-600 hover:text-emerald-800 font-bold font-sans cursor-pointer"
+                          >
+                            Enviar
+                          </button>
+                        )}
                       </div>
                     </div>
                     <div className="max-h-64 overflow-y-auto divide-y divide-slate-50">
@@ -3118,6 +3405,13 @@ export default function SuperAdminPortal({
                             key={n.id} 
                             onClick={() => {
                               markNotificationAsRead(n.id);
+                              const linkTab = (n as any).link_tab;
+                              if (typeof linkTab === 'string' && linkTab.trim()) {
+                                if (!isEffectiveSupportOnly || linkTab.startsWith('assistant_') || (supportMe?.permissions?.gerir_faq && linkTab.startsWith('faq_'))) {
+                                  setActiveTab(linkTab as any);
+                                }
+                              }
+                              setIsNotifDropdownOpen(false);
                             }}
                             className={`p-3 text-left cursor-pointer hover:bg-slate-50 transition-colors ${!n.lido ? 'bg-indigo-50/30' : ''}`}
                           >
@@ -3144,7 +3438,14 @@ export default function SuperAdminPortal({
 
 
             <button 
-              onClick={loadData}
+              onClick={() => {
+                if (isEffectiveSupportOnly) {
+                  void loadSupportContext();
+                  window.dispatchEvent(new CustomEvent('sge-refresh-support'));
+                } else {
+                  loadData();
+                }
+              }}
               className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 p-2 rounded-lg text-xs transition-colors cursor-pointer"
               title="Sincronizar"
             >
@@ -3162,88 +3463,112 @@ export default function SuperAdminPortal({
           <>
             {/* TAB: DASHBOARD */}
             {activeTab === 'dashboard' && (
-              <div className="space-y-8 animate-fadeIn">
+              <div className="space-y-6 animate-fadeIn">
                 {/* Score Cards */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
-                  <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3.5">
-                    <div className="bg-emerald-50 text-emerald-600 p-3 rounded-xl shrink-0">
+                  <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-3.5">
+                    <div className="bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 p-3 rounded-xl shrink-0">
                       <Building2 className="w-5 h-5" />
                     </div>
                     <div>
-                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-wider">Clientes Ativos</p>
-                      <h3 className="text-xl font-bold font-sans text-slate-900">{activeTenants}</h3>
-                      <p className="text-[10px] text-slate-400">de {tenants.length} instituições</p>
+                      <p className="text-slate-500 dark:text-slate-400 text-[10px] font-bold uppercase tracking-wider">Clientes Ativos</p>
+                      <h3 className="text-xl font-bold font-sans text-slate-900 dark:text-slate-100 tabular-nums">{activeTenants}</h3>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">de {productionTenants.length} instituições</p>
                     </div>
                   </div>
 
-                  <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3.5">
-                    <div className="bg-indigo-50 text-indigo-600 p-3 rounded-xl shrink-0">
+                  <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-3.5">
+                    <div className="bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 p-3 rounded-xl shrink-0">
                       <GraduationCap className="w-5 h-5" />
                     </div>
                     <div>
-                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-wider">Unidades / Escolas</p>
-                      <h3 className="text-xl font-bold font-sans text-slate-900">{systemEscolasCount}</h3>
-                      <p className="text-[10px] text-slate-400">Total no sistema</p>
+                      <p className="text-slate-500 dark:text-slate-400 text-[10px] font-bold uppercase tracking-wider">Unidades / Escolas</p>
+                      <h3 className="text-xl font-bold font-sans text-slate-900 dark:text-slate-100 tabular-nums">{systemEscolasCount}</h3>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Em produção</p>
                     </div>
                   </div>
 
-                  <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3.5">
-                    <div className="bg-blue-50 text-blue-600 p-3 rounded-xl shrink-0">
+                  <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-3.5">
+                    <div className="bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 p-3 rounded-xl shrink-0">
                       <Users className="w-5 h-5" />
                     </div>
                     <div>
-                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-wider">Estudantes</p>
-                      <h3 className="text-xl font-bold font-sans text-slate-900">{systemEstudantesCount}</h3>
-                      <p className="text-[10px] text-slate-400">Matrículas ativas</p>
+                      <p className="text-slate-500 dark:text-slate-400 text-[10px] font-bold uppercase tracking-wider">Estudantes</p>
+                      <h3 className="text-xl font-bold font-sans text-slate-900 dark:text-slate-100 tabular-nums">{systemEstudantesCount}</h3>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Matrículas ativas</p>
                     </div>
                   </div>
 
-                  <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3.5">
-                    <div className="bg-violet-50 text-violet-600 p-3 rounded-xl shrink-0">
+                  <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-3.5">
+                    <div className="bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-400 p-3 rounded-xl shrink-0">
                       <ShieldAlert className="w-5 h-5" />
                     </div>
                     <div>
-                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-wider">Utilizadores</p>
-                      <h3 className="text-xl font-bold font-sans text-slate-900">{systemUsersCount}</h3>
-                      <p className="text-[10px] text-slate-400">Cadastrados</p>
+                      <p className="text-slate-500 dark:text-slate-400 text-[10px] font-bold uppercase tracking-wider">Utilizadores</p>
+                      <h3 className="text-xl font-bold font-sans text-slate-900 dark:text-slate-100 tabular-nums">{systemUsersCount}</h3>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Ativos no sistema</p>
                     </div>
                   </div>
 
-                  <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3.5">
-                    <div className="bg-amber-50 text-amber-600 p-3 rounded-xl shrink-0">
+                  <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-3.5">
+                    <div className="bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 p-3 rounded-xl shrink-0">
                       <AlertTriangle className="w-5 h-5" />
                     </div>
                     <div>
-                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-wider">A Vencer / Suspensos</p>
-                      <h3 className="text-xl font-bold font-sans text-slate-900">{suspendedTenants}</h3>
-                      <p className="text-[10px] text-amber-600 font-semibold">Atenção requerida</p>
+                      <p className="text-slate-500 dark:text-slate-400 text-[10px] font-bold uppercase tracking-wider">A Vencer / Suspensos</p>
+                      <h3 className="text-xl font-bold font-sans text-slate-900 dark:text-slate-100 tabular-nums">{suspendedTenants}</h3>
+                      <p className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">Atenção requerida</p>
                     </div>
                   </div>
 
-                  <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3.5">
-                    <div className="bg-emerald-50 text-emerald-600 p-3 rounded-xl shrink-0">
+                  <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-3.5">
+                    <div className="bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 p-3 rounded-xl shrink-0">
                       <DollarSign className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-wider truncate">Faturamento Acumulado</p>
-                      <h3 className="text-base font-bold font-sans text-slate-900 truncate" title={`${totalRevenue.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}`}>
+                      <p className="text-slate-500 dark:text-slate-400 text-[10px] font-bold uppercase tracking-wider truncate">Faturamento Acumulado</p>
+                      <h3 className="text-base font-bold font-sans text-slate-900 dark:text-slate-100 truncate tabular-nums" title={`${totalRevenue.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}`}>
                         {totalRevenue.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}
                       </h3>
-                      <p className="text-[10px] text-emerald-600 font-semibold">Moeda: MZN</p>
+                      <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">Moeda: MZN</p>
                     </div>
                   </div>
+                </div>
+
+                {/* Real-Time Support Operations Strip */}
+                <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400">
+                      <Headphones className="w-4.5 h-4.5" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
+                        Central de Atendimento em Tempo Real
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        {liveTicketStats.total} solicitações registadas • {liveTicketStats.abertos} abertas • {liveTicketStats.emAtendimento} em atendimento • {liveTicketStats.resolvidos} resolvidas
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('assistant_tickets')}
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Abrir Solicitações
+                  </button>
                 </div>
 
                 {/* Main section: Chart & Latest Alerts */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                   {/* Left Column: Revenue & Performance */}
-                  <div className="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-100 shadow-sm">
+                  <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800">
                     <div className="flex items-center justify-between mb-6">
                       <div>
-                        <h4 className="text-slate-900 font-sans font-bold text-base">Evolução Mensal do Faturamento</h4>
-                        <p className="text-slate-400 text-xs">Arrecadação consolidada do SaaS por período (Dados Reais em Meticais - MZN)</p>
+                        <h4 className="text-slate-900 dark:text-slate-100 font-sans font-bold text-base">Evolução Mensal do Faturamento</h4>
+                        <p className="text-slate-500 dark:text-slate-400 text-xs">Arrecadação consolidada do SaaS por período (Dados Reais em Meticais - MZN)</p>
                       </div>
-                      <span className="bg-emerald-50 text-emerald-700 text-xs font-bold py-1 px-2.5 rounded-lg flex items-center gap-1">
+                      <span className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold py-1 px-2.5 rounded-lg flex items-center gap-1 border border-emerald-200 dark:border-emerald-800/50">
                         MZN (Metical)
                       </span>
                     </div>
@@ -3255,7 +3580,7 @@ export default function SuperAdminPortal({
                         const heightPercent = m.total > 0 ? Math.max(14, Math.round((m.total / maxMonthlyRevenue) * 100)) : 8;
                         return (
                           <div key={m.key} className="flex flex-col items-center w-full gap-2">
-                            <span className={`text-[10px] font-mono font-bold ${isCurrent ? 'text-emerald-600' : 'text-slate-500'}`}>
+                            <span className={`text-[10px] font-mono font-bold tabular-nums ${isCurrent ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`}>
                               {m.total > 0 
                                 ? (m.total >= 1000 ? `${(m.total / 1000).toFixed(1)}k MZN` : `${m.total} MZN`)
                                 : '0 MZN'}
@@ -3267,11 +3592,11 @@ export default function SuperAdminPortal({
                                   ? 'bg-emerald-500 hover:bg-emerald-600' 
                                   : m.total > 0 
                                     ? 'bg-indigo-600 hover:bg-indigo-700' 
-                                    : 'bg-slate-200 hover:bg-slate-300'
+                                    : 'bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700'
                               }`}
                               title={`${m.label}: ${m.total.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })} (${m.count} pagamentos)`}
                             />
-                            <span className={`text-xs ${isCurrent ? 'text-slate-800 font-bold' : 'text-slate-500'}`}>
+                            <span className={`text-xs ${isCurrent ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-500 dark:text-slate-400'}`}>
                               {m.label} {isCurrent ? '(Atual)' : ''}
                             </span>
                           </div>
@@ -3281,36 +3606,36 @@ export default function SuperAdminPortal({
                   </div>
 
                   {/* Right Column: Expiring Accounts Alert */}
-                  <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm flex flex-col justify-between">
+                  <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
                     <div>
-                      <h4 className="text-slate-900 font-sans font-bold text-base mb-4 flex items-center gap-2">
+                      <h4 className="text-slate-900 dark:text-slate-100 font-sans font-bold text-base mb-4 flex items-center gap-2">
                         <AlertTriangle className="text-amber-500 w-5 h-5" /> Contas Próximas ao Vencimento
                       </h4>
                       <div className="space-y-3.5 max-h-72 overflow-y-auto">
-                        {tenants.map(t => {
+                        {productionTenants.map(t => {
                           const daysLeft = Math.ceil((new Date(t.data_vencimento).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
                           const isCritical = daysLeft <= 7;
                           return (
-                            <div key={t.id} className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-100">
-                              <div>
-                                <p className="font-medium text-sm text-slate-800">{t.nome}</p>
-                                <p className="text-xs text-slate-400 font-mono">Vence em: {t.data_vencimento}</p>
+                            <div key={t.id} className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
+                              <div className="min-w-0 pr-2">
+                                <p className="font-medium text-sm text-slate-800 dark:text-slate-100 truncate">{t.nome}</p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">Vence em: {t.data_vencimento}</p>
                               </div>
-                              <span className={`text-xs px-2.5 py-1 rounded-full font-bold ${isCritical ? 'bg-rose-50 text-rose-600 animate-pulse' : 'bg-amber-50 text-amber-700'}`}>
+                              <span className={`text-xs px-2.5 py-1 rounded-full font-bold tabular-nums shrink-0 ${isCritical ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300' : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'}`}>
                                 {daysLeft <= 0 ? 'Expirada' : `${daysLeft} dias`}
                               </span>
                             </div>
                           );
                         })}
-                        {tenants.length === 0 && (
-                          <p className="text-slate-400 text-xs py-4 text-center">Nenhuma conta pendente ou vencendo.</p>
+                        {productionTenants.length === 0 && (
+                          <p className="text-slate-500 dark:text-slate-400 text-xs py-4 text-center">Nenhuma conta pendente ou vencendo.</p>
                         )}
                       </div>
                     </div>
                     <button 
                       onClick={() => {
                         setPaymentForm({
-                          tenant_id: tenants[0]?.id || '',
+                          tenant_id: productionTenants[0]?.id || '',
                           valor: 299,
                           data_vencimento: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
                           status: 'Pago',
@@ -3318,7 +3643,7 @@ export default function SuperAdminPortal({
                         });
                         setIsPaymentModalOpen(true);
                       }}
-                      className="mt-6 w-full text-center bg-indigo-50 text-indigo-600 hover:bg-indigo-100 transition-colors py-2.5 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5"
+                      className="mt-6 w-full text-center bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/80 transition-colors py-2.5 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <CreditCard className="w-4 h-4" /> Registrar Renovação Manual
                     </button>
@@ -3328,21 +3653,21 @@ export default function SuperAdminPortal({
                 {/* Recent activity & Tenancy Plans distribution */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   {/* Latest registered tenants */}
-                  <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm">
-                    <h4 className="text-slate-900 font-sans font-bold text-base mb-4">Últimos Clientes Ativados</h4>
-                    <div className="divide-y divide-slate-100">
-                      {tenants.slice(0, 5).map(t => (
-                        <div key={t.id} className="py-3 flex items-center justify-between">
-                          <div className="flex items-center gap-3">
-                            <div className="bg-slate-100 p-2.5 rounded-lg text-indigo-600">
+                  <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800">
+                    <h4 className="text-slate-900 dark:text-slate-100 font-sans font-bold text-base mb-4">Últimos Clientes Ativados</h4>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {productionTenants.slice(0, 5).map(t => (
+                        <div key={t.id} className="py-3 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="bg-slate-100 dark:bg-slate-800 p-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 shrink-0">
                               <Building2 className="w-5 h-5" />
                             </div>
-                            <div>
-                              <p className="font-semibold text-sm text-slate-800">{t.nome}</p>
-                              <p className="text-xs text-slate-400">{t.email_admin} • {t.telefone}</p>
+                            <div className="min-w-0">
+                              <p className="font-semibold text-sm text-slate-800 dark:text-slate-100 truncate">{t.nome}</p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{t.email_admin} • {t.telefone}</p>
                             </div>
                           </div>
-                          <span className={`text-xs px-2.5 py-1 rounded-full font-semibold ${t.status === 'ativo' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                          <span className={`text-xs px-2.5 py-1 rounded-full font-semibold shrink-0 ${t.status === 'ativo' ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300' : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'}`}>
                             {t.status}
                           </span>
                         </div>
@@ -3351,19 +3676,19 @@ export default function SuperAdminPortal({
                   </div>
 
                   {/* Pricing plans overview summary */}
-                  <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm">
-                    <h4 className="text-slate-900 font-sans font-bold text-base mb-4">Distribuição de Planos de Assinatura</h4>
+                  <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800">
+                    <h4 className="text-slate-900 dark:text-slate-100 font-sans font-bold text-base mb-4">Distribuição de Planos de Assinatura</h4>
                     <div className="space-y-4">
                       {plans.map(p => {
-                        const count = tenants.filter(t => t.plano_id === p.id).length;
-                        const percentage = tenants.length > 0 ? (count / tenants.length) * 100 : 0;
+                        const count = productionTenants.filter(t => t.plano_id === p.id).length;
+                        const percentage = productionTenants.length > 0 ? (count / productionTenants.length) * 100 : 0;
                         return (
                           <div key={p.id} className="space-y-1">
                             <div className="flex items-center justify-between text-sm">
-                              <span className="font-medium text-slate-700">{p.nome}</span>
-                              <span className="text-slate-500 font-bold">{count} escolas ({Math.round(percentage)}%)</span>
+                              <span className="font-medium text-slate-700 dark:text-slate-200">{p.nome}</span>
+                              <span className="text-slate-500 dark:text-slate-400 font-bold tabular-nums">{count} escolas ({Math.round(percentage)}%)</span>
                             </div>
-                            <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                            <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
                               <div className="bg-indigo-600 h-2 rounded-full" style={{ width: `${percentage}%` }}></div>
                             </div>
                           </div>
@@ -4715,12 +5040,31 @@ export default function SuperAdminPortal({
                       onNavigateSubTab={(tab) => setActiveTab(tab)}
                       showNotification={(msg, type) => showSystemNotification(msg, type || 'info')}
                       supportContext={supportMe}
-                      tenantsList={tenants.map((tn) => ({
+                      tenantsList={productionTenants.map((tn) => ({
                         id: tn.id,
                         nome: tn.nome,
                         plano_id: tn.plano_id,
                         plano_nome: plans.find((p) => p.id === tn.plano_id)?.nome,
                       }))}
+                    />
+                  </Suspense>
+                </ModuleErrorBoundary>
+              </div>
+            )}
+
+            {/* TAB: AMBIENTE DE TESTE ISOLADO PARA FUNCIONÁRIO */}
+            {activeTab === 'sandbox_test' && (
+              <div className="animate-fadeIn">
+                <ModuleErrorBoundary title={t('assistant.sandbox_title')}>
+                  <Suspense fallback={<ModuleSkeleton title="A carregar Ambiente de Teste..." rows={6} />}>
+                    <SupportSandboxModule
+                      currentUserEmail={currentUserEmail}
+                      activeTheme={activeTheme}
+                      onChangeTheme={onChangeTheme}
+                      systemLang={systemLang}
+                      onChangeLanguage={onChangeLanguage}
+                      showNotification={(msg, type) => showSystemNotification(msg, type || 'info')}
+                      onExit={() => setActiveTab('assistant_overview')}
                     />
                   </Suspense>
                 </ModuleErrorBoundary>
