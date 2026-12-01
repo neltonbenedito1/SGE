@@ -61,6 +61,7 @@ export const SUPERADMIN_CORE_TABS = new Set<string>([
   'payments',
   'logs',
   'logs_instituicoes',
+  'configuracoes_gerais',
   'smtp',
   'notificacoes_config',
   'seder_administracao',

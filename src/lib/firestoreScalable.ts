@@ -27,6 +27,7 @@ import {
   DocumentData,
 } from 'firebase/firestore';
 import { db, auth } from './firebase';
+import { assertWriteAllowed } from './expiredLock';
 
 export const DEFAULT_PAGE_SIZE = 25;
 export const MAX_PAGE_SIZE = 100;
@@ -227,6 +228,9 @@ export type BatchMutationOp =
  */
 export async function commitBatchOperations(operations: BatchMutationOp[]): Promise<number> {
   if (!operations || operations.length === 0) return 0;
+  for (const op of operations) {
+    assertWriteAllowed(op.path[0]);
+  }
 
   let committed = 0;
   for (let i = 0; i < operations.length; i += FIRESTORE_BATCH_LIMIT) {

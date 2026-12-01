@@ -24,12 +24,26 @@ import {
   serverTimestamp,
   setDoc,
   onSnapshot,
+  writeBatch,
   QueryDocumentSnapshot,
   DocumentData
 } from 'firebase/firestore';
 import { db, auth, registerUserInFirebaseAuth } from '../lib/firebase';
-import { countGlobalDocs } from '../lib/firestoreScalable';
 import { invalidateGlobalCache, invalidateTenantCache, clearTenantCaches } from '../lib/referenceCache';
+import {
+  computeSuperAdminMetrics,
+  type ScopedDocRecord
+} from '../lib/superAdminMetrics';
+import { isTenantSubscriptionExpired } from '../lib/subscriptionUtils';
+import {
+  SUPPORTED_CURRENCIES,
+  formatCompactSystemCurrency,
+  formatSystemCurrency,
+  getCurrencyInfo,
+  saveSystemCurrency,
+  useSystemCurrency,
+  type SupportedCurrencyCode
+} from '../lib/currency';
 import { authSecurityService } from '../services/authSecurityService';
 import { LANGUAGES, translate } from '../lib/translation';
 import { localDb, syncLocalDataToFirestore, isFirestoreQuotaExhausted } from '../lib/localDb';
@@ -227,6 +241,7 @@ export default function SuperAdminPortal({
     | 'payments'
     | 'logs'
     | 'smtp'
+    | 'configuracoes_gerais'
     | 'seder_administracao'
     | 'observabilidade'
     | 'faq_overview'
@@ -247,6 +262,16 @@ export default function SuperAdminPortal({
       canManageFaq: false,
     }) as any
   );
+
+  const systemCurrency = useSystemCurrency();
+  const systemCurrencyInfo = getCurrencyInfo(systemCurrency);
+  const [selectedSystemCurrency, setSelectedSystemCurrency] = useState<SupportedCurrencyCode>(systemCurrency);
+  const [syncCurrencyToTenants, setSyncCurrencyToTenants] = useState<boolean>(true);
+  const [isSavingCurrency, setIsSavingCurrency] = useState<boolean>(false);
+
+  useEffect(() => {
+    setSelectedSystemCurrency(systemCurrency);
+  }, [systemCurrency]);
 
   const currentUserEmail = auth.currentUser?.email || getUserSessionCookie()?.email || 'superadmin@sysedu.mz';
 
@@ -330,9 +355,10 @@ export default function SuperAdminPortal({
   const [hasMoreLogs, setHasMoreLogs] = useState(false);
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
   const [smtpConfigs, setSmtpConfigs] = useState<SmtpConfig[]>([]);
-  const [systemEscolasCount, setSystemEscolasCount] = useState<number>(0);
-  const [systemUsersCount, setSystemUsersCount] = useState<number>(0);
-  const [systemEstudantesCount, setSystemEstudantesCount] = useState<number>(0);
+  const [escolasDocs, setEscolasDocs] = useState<ScopedDocRecord[]>([]);
+  const [usersDocs, setUsersDocs] = useState<ScopedDocRecord[]>([]);
+  const [estudantesDocs, setEstudantesDocs] = useState<ScopedDocRecord[]>([]);
+  const [hasTenantsLoaded, setHasTenantsLoaded] = useState<boolean>(false);
   const [liveTicketStats, setLiveTicketStats] = useState<{
     total: number;
     abertos: number;
@@ -1029,9 +1055,9 @@ export default function SuperAdminPortal({
     // 1. Load Tenants (paginação por cursor, máx 100 por página)
     let tenantsList: Tenant[] = [];
     try {
-      const tenantsSnap = await getDocs(query(collection(db, 'tenants'), limit(101)));
-      const hasMoreT = tenantsSnap.docs.length > 100;
-      const tenantDocs = hasMoreT ? tenantsSnap.docs.slice(0, 100) : tenantsSnap.docs;
+      const tenantsSnap = await getDocs(query(collection(db, 'tenants'), limit(500)));
+      const hasMoreT = tenantsSnap.docs.length > 499;
+      const tenantDocs = tenantsSnap.docs;
       tenantDocs.forEach((d) => {
         const t = { ...(d.data() as Tenant), id: d.id };
         if (isProductionTenantRecord(t)) {
@@ -1051,6 +1077,7 @@ export default function SuperAdminPortal({
       }
     });
     setTenants(tenantsList);
+    setHasTenantsLoaded(true);
 
     // 2. Load Plans
     let plansList: Plano[] = [];
@@ -1101,10 +1128,10 @@ export default function SuperAdminPortal({
     }
     setPlans(plansList);
 
-    // 3. Load Payments (limitado a 100 registos mais recentes)
+    // 3. Load Payments (até 1000 registos para faturamento real completo)
     const paymentsList: Pagamento[] = [];
     try {
-      const paymentsSnap = await getDocs(query(collection(db, 'pagamentos'), limit(100)));
+      const paymentsSnap = await getDocs(query(collection(db, 'pagamentos'), limit(1000)));
       paymentsSnap.forEach((d) => {
         paymentsList.push({ ...(d.data() as Pagamento), id: d.id });
       });
@@ -1172,26 +1199,6 @@ export default function SuperAdminPortal({
       }
     }
 
-    // 6. Load Global System Counts via server-side aggregation (getCountFromServer, sem descarregar colecções)
-    try {
-      const [escolasCountRes, usersCountRes, estudantesCountRes] = await Promise.allSettled([
-        countGlobalDocs('escolas'),
-        countGlobalDocs('users'),
-        countGlobalDocs('estudantes')
-      ]);
-      if (escolasCountRes.status === 'fulfilled') {
-        setSystemEscolasCount(escolasCountRes.value);
-      }
-      if (usersCountRes.status === 'fulfilled') {
-        setSystemUsersCount(usersCountRes.value);
-      }
-      if (estudantesCountRes.status === 'fulfilled') {
-        setSystemEstudantesCount(estudantesCountRes.value);
-      }
-    } catch (err) {
-      console.warn("Could not load global counts from Firestore:", err);
-    }
-
     setLoading(false);
     setHasLoadedOnce(true);
   }
@@ -1245,7 +1252,7 @@ export default function SuperAdminPortal({
     };
 
     const unsubTenants = onSnapshot(
-      query(collection(db, 'tenants'), limit(250)),
+      query(collection(db, 'tenants'), limit(500)),
       (snap) => {
         const nextList: Tenant[] = [];
         snap.forEach((d) => {
@@ -1261,6 +1268,7 @@ export default function SuperAdminPortal({
           }
         });
         setTenants(nextList);
+        setHasTenantsLoaded(true);
         setHasLoadedOnce(true);
         setLoading(false);
         markSynced();
@@ -1282,7 +1290,7 @@ export default function SuperAdminPortal({
     );
 
     const unsubPayments = onSnapshot(
-      query(collection(db, 'pagamentos'), limit(250)),
+      query(collection(db, 'pagamentos'), limit(1000)),
       (snap) => {
         const nextList: Pagamento[] = [];
         snap.forEach((d) => {
@@ -1327,12 +1335,11 @@ export default function SuperAdminPortal({
     const unsubEscolas = onSnapshot(
       query(collection(db, 'escolas'), limit(2000)),
       (snap) => {
-        let count = 0;
+        const docs: ScopedDocRecord[] = [];
         snap.forEach((d) => {
-          const data = d.data() || {};
-          if (!data.deleted_at && !isSandboxScopedDoc(data)) count++;
+          docs.push({ ...(d.data() as any), id: d.id });
         });
-        setSystemEscolasCount(count);
+        setEscolasDocs(docs);
         markSynced();
       },
       (err) => console.warn('[RealtimeDashboard] escolas listener notice:', err?.message || err)
@@ -1341,12 +1348,11 @@ export default function SuperAdminPortal({
     const unsubUsers = onSnapshot(
       query(collection(db, 'users'), limit(3000)),
       (snap) => {
-        let count = 0;
+        const docs: ScopedDocRecord[] = [];
         snap.forEach((d) => {
-          const data = d.data() || {};
-          if (!data.deleted_at && data.ativo !== false && !isSandboxScopedDoc(data)) count++;
+          docs.push({ ...(d.data() as any), id: d.id });
         });
-        setSystemUsersCount(count);
+        setUsersDocs(docs);
         markSynced();
       },
       (err) => console.warn('[RealtimeDashboard] users listener notice:', err?.message || err)
@@ -1355,12 +1361,11 @@ export default function SuperAdminPortal({
     const unsubEstudantes = onSnapshot(
       query(collection(db, 'estudantes'), limit(5000)),
       (snap) => {
-        let count = 0;
+        const docs: ScopedDocRecord[] = [];
         snap.forEach((d) => {
-          const data = d.data() || {};
-          if (!data.deleted_at && !isSandboxScopedDoc(data)) count++;
+          docs.push({ ...(d.data() as any), id: d.id });
         });
-        setSystemEstudantesCount(count);
+        setEstudantesDocs(docs);
         markSynced();
       },
       (err) => console.warn('[RealtimeDashboard] estudantes listener notice:', err?.message || err)
@@ -2285,6 +2290,38 @@ export default function SuperAdminPortal({
     setDeleteConfirmText('');
   }
 
+  async function deleteTenantAssociatedRecords(tenantId: string) {
+    const collectionsToClean = [
+      'users',
+      'escolas',
+      'estudantes',
+      'docentes',
+      'turmas',
+      'classes',
+      'pagamentos',
+      'configuracoes'
+    ];
+    for (const colName of collectionsToClean) {
+      try {
+        const [snap1, snap2] = await Promise.all([
+          getDocs(query(collection(db, colName), where('tenant_id', '==', tenantId))),
+          getDocs(query(collection(db, colName), where('tenantId', '==', tenantId)))
+        ]);
+        const refMap = new Map<string, any>();
+        snap1.docs.forEach((d) => refMap.set(d.id, d.ref));
+        snap2.docs.forEach((d) => refMap.set(d.id, d.ref));
+        const refs = Array.from(refMap.values());
+        for (let i = 0; i < refs.length; i += 400) {
+          const batch = writeBatch(db);
+          refs.slice(i, i + 400).forEach((r) => batch.delete(r));
+          await batch.commit();
+        }
+      } catch (cleanupErr) {
+        console.warn(`Aviso ao limpar coleção ${colName} do tenant ${tenantId}:`, cleanupErr);
+      }
+    }
+  }
+
   async function executeCriticalTenantDeletion() {
     if (!criticalDeleteTenant) return;
     const { id, name } = criticalDeleteTenant;
@@ -2296,18 +2333,8 @@ export default function SuperAdminPortal({
       clearTenantCaches(id).catch(() => {});
       invalidateGlobalCache(['tenants_public']).catch(() => {});
 
-      // 2. Apagar utilizadores associados na coleção 'users' do Firestore e revogar acessos
-      try {
-        const usersQ = query(collection(db, 'users'), where('tenant_id', '==', id));
-        const usersSnap = await getDocs(usersQ);
-        await Promise.all(usersSnap.docs.map(uDoc => deleteDoc(uDoc.ref)));
-
-        const usersQ2 = query(collection(db, 'users'), where('tenantId', '==', id));
-        const usersSnap2 = await getDocs(usersQ2);
-        await Promise.all(usersSnap2.docs.map(uDoc => deleteDoc(uDoc.ref)));
-      } catch (uErr) {
-        console.warn("Aviso ao remover utilizadores associados da conta:", uErr);
-      }
+      // 2. Apagar todos os registos associados (utilizadores, escolas, estudantes, docentes, turmas, pagamentos)
+      await deleteTenantAssociatedRecords(id);
 
       // 3. Remover do banco local temporário se existir
       try {
@@ -2592,21 +2619,10 @@ export default function SuperAdminPortal({
               await deleteDoc(doc(db, 'tenants', id));
               clearTenantCaches(id).catch(() => {});
               invalidateGlobalCache(['tenants_public']).catch(() => {});
-              
-              // Apagar usuários vinculados
-              try {
-                const usersQ = query(collection(db, 'users'), where('tenant_id', '==', id));
-                const usersSnap = await getDocs(usersQ);
-                await Promise.all(usersSnap.docs.map(uDoc => deleteDoc(uDoc.ref)));
 
-                const usersQ2 = query(collection(db, 'users'), where('tenantId', '==', id));
-                const usersSnap2 = await getDocs(usersQ2);
-                await Promise.all(usersSnap2.docs.map(uDoc => deleteDoc(uDoc.ref)));
-              } catch (uErr) {
-                console.warn("Aviso ao remover utilizadores em lote:", uErr);
-              }
+              await deleteTenantAssociatedRecords(id);
 
-              await auditLog("Excluir Conta (Lote Firebase)", "Tenant", id, `Excluída conta e usuários associados do Firebase via ação em lote`);
+              await auditLog("Excluir Conta (Lote Firebase)", "Tenant", id, `Excluída conta e dados associados do Firebase via ação em lote`);
             }));
             showSystemNotification(`${selectedTenantIds.length} conta(s) excluída(s) com sucesso do Firebase!`, 'cadastro');
             loadData();
@@ -2777,9 +2793,9 @@ export default function SuperAdminPortal({
           data_vencimento: nextExp,
           status: 'ativo'
         });
-        await auditLog("Registrar Pagamento", "Pagamento", genId, `Fatura paga de MZN ${paymentForm.valor} registrada. Assinatura prorrogada até ${nextExp}`);
+        await auditLog("Registrar Pagamento", "Pagamento", genId, `Fatura paga de ${formatSystemCurrency(paymentForm.valor, systemCurrency)} registrada. Assinatura prorrogada até ${nextExp}`);
       } else {
-        await auditLog("Lançar Fatura", "Pagamento", genId, `Fatura no valor de MZN ${paymentForm.valor} emitida para vencimento em ${paymentForm.data_vencimento}`);
+        await auditLog("Lançar Fatura", "Pagamento", genId, `Fatura no valor de ${formatSystemCurrency(paymentForm.valor, systemCurrency)} emitida para vencimento em ${paymentForm.data_vencimento}`);
       }
 
       setIsPaymentModalOpen(false);
@@ -2825,46 +2841,25 @@ export default function SuperAdminPortal({
     }
   }
 
-  // Aggregate Metrics for Dashboard (production tenants only, excluding sandboxes)
-  const productionTenants = useMemo(() => tenants.filter(isProductionTenantRecord), [tenants]);
-  const activeTenants = productionTenants.filter(t => t.status === 'ativo').length;
-  const suspendedTenants = productionTenants.filter(t => t.status === 'suspenso').length;
-  const totalRevenue = payments
-    .filter(p => p.status === 'Pago' && !String(p.tenant_id || '').startsWith('sandbox_staff_'))
-    .reduce((sum, p) => sum + p.valor, 0);
+  // Aggregate Metrics for Dashboard (filtered real-time production data only)
+  const dashboardMetrics = useMemo(() => computeSuperAdminMetrics({
+    tenants,
+    payments,
+    escolasDocs,
+    usersDocs,
+    estudantesDocs,
+    hasTenantsLoaded
+  }), [tenants, payments, escolasDocs, usersDocs, estudantesDocs, hasTenantsLoaded]);
 
-  // Dynamic monthly revenue calculation from real payments
-  const monthlyRevenueData = useMemo(() => {
-    const monthNames = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
-    const now = new Date();
-    const result: { key: string; label: string; total: number; count: number }[] = [];
-    const map: Record<string, { total: number; count: number }> = {};
-
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const label = monthNames[d.getMonth()];
-      result.push({ key, label, total: 0, count: 0 });
-      map[key] = { total: 0, count: 0 };
-    }
-
-    payments.filter(p => p.status === 'Pago').forEach(p => {
-      const dateStr = p.data_vencimento || (p as any).created_at || (p as any).data || '';
-      if (dateStr) {
-        const pKey = dateStr.substring(0, 7);
-        if (map[pKey]) {
-          map[pKey].total += (p.valor || 0);
-          map[pKey].count += 1;
-        }
-      }
-    });
-
-    return result.map(item => ({
-      ...item,
-      total: map[item.key]?.total || 0,
-      count: map[item.key]?.count || 0
-    }));
-  }, [payments]);
+  const productionTenants = dashboardMetrics.productionTenants;
+  const activeTenants = dashboardMetrics.activeTenantsCount;
+  const suspendedTenants = dashboardMetrics.suspendedTenantsCount;
+  const attentionTenants = dashboardMetrics.attentionTenantsCount;
+  const systemEscolasCount = dashboardMetrics.escolasCount;
+  const systemEstudantesCount = dashboardMetrics.estudantesCount;
+  const systemUsersCount = dashboardMetrics.usersCount;
+  const totalRevenue = dashboardMetrics.totalRevenue;
+  const monthlyRevenueData = dashboardMetrics.monthlyRevenueData;
 
   const maxMonthlyRevenue = useMemo(() => {
     const maxVal = Math.max(...monthlyRevenueData.map(m => m.total), 0);
@@ -3141,6 +3136,7 @@ export default function SuperAdminPortal({
               {renderMenuItem('payments', 'Histórico Pagamentos', <DollarSign className="w-4.5 h-4.5" />)}
 
               {renderGroupHeader('Configurações')}
+              {renderMenuItem('configuracoes_gerais', 'Moeda & Sistema', <Sliders className="w-4.5 h-4.5" />)}
               {renderMenuItem('smtp', 'Servidores SMTP', <Mail className="w-4.5 h-4.5" />)}
               {renderMenuItem('notificacoes_config', 'Config. Notificações', <Bell className="w-4.5 h-4.5" />)}
               {renderMenuItem('seder_administracao', 'Super Administradores', <ShieldCheck className="w-4.5 h-4.5 text-indigo-400" />)}
@@ -3252,6 +3248,7 @@ export default function SuperAdminPortal({
               {activeTab === 'payments' && 'Faturamento & Histórico de Cobranças'}
               {activeTab === 'logs' && 'Logs de Auditoria de Segurança'}
               {activeTab === 'smtp' && 'Servidores SMTP por Escola'}
+              {(activeTab as string) === 'configuracoes_gerais' && 'Configurações Globais & Moeda do Sistema'}
               {(activeTab as string) === 'notificacoes_config' && 'Regras Globais de Notificação'}
               {(activeTab as string) === 'logs_instituicoes' && 'Logs Criptografados por Unidade'}
               {(activeTab as string) === 'seder_administracao' && 'Seder Administracao'}
@@ -3516,8 +3513,10 @@ export default function SuperAdminPortal({
                     </div>
                     <div>
                       <p className="text-slate-500 dark:text-slate-400 text-[10px] font-bold uppercase tracking-wider">A Vencer / Suspensos</p>
-                      <h3 className="text-xl font-bold font-sans text-slate-900 dark:text-slate-100 tabular-nums">{suspendedTenants}</h3>
-                      <p className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">Atenção requerida</p>
+                      <h3 className="text-xl font-bold font-sans text-slate-900 dark:text-slate-100 tabular-nums">{attentionTenants}</h3>
+                      <p className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold tabular-nums">
+                        {dashboardMetrics.expiredTenantsCount} exp. • {dashboardMetrics.expiringSoonTenantsCount} a vencer • {suspendedTenants} susp.
+                      </p>
                     </div>
                   </div>
 
@@ -3527,10 +3526,12 @@ export default function SuperAdminPortal({
                     </div>
                     <div className="min-w-0">
                       <p className="text-slate-500 dark:text-slate-400 text-[10px] font-bold uppercase tracking-wider truncate">Faturamento Acumulado</p>
-                      <h3 className="text-base font-bold font-sans text-slate-900 dark:text-slate-100 truncate tabular-nums" title={`${totalRevenue.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}`}>
-                        {totalRevenue.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}
+                      <h3 className="text-base font-bold font-sans text-slate-900 dark:text-slate-100 truncate tabular-nums" title={formatSystemCurrency(totalRevenue, systemCurrency)}>
+                        {formatSystemCurrency(totalRevenue, systemCurrency)}
                       </h3>
-                      <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">Moeda: MZN</p>
+                      <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                        Moeda: {systemCurrency} ({dashboardMetrics.paidCount} liquidadas)
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -3566,10 +3567,12 @@ export default function SuperAdminPortal({
                     <div className="flex items-center justify-between mb-6">
                       <div>
                         <h4 className="text-slate-900 dark:text-slate-100 font-sans font-bold text-base">Evolução Mensal do Faturamento</h4>
-                        <p className="text-slate-500 dark:text-slate-400 text-xs">Arrecadação consolidada do SaaS por período (Dados Reais em Meticais - MZN)</p>
+                        <p className="text-slate-500 dark:text-slate-400 text-xs">
+                          Arrecadação consolidada do SaaS por período (Dados Reais em {systemCurrencyInfo.name} - {systemCurrency})
+                        </p>
                       </div>
                       <span className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold py-1 px-2.5 rounded-lg flex items-center gap-1 border border-emerald-200 dark:border-emerald-800/50">
-                        MZN (Metical)
+                        {systemCurrency} ({systemCurrencyInfo.symbol})
                       </span>
                     </div>
                     
@@ -3581,9 +3584,7 @@ export default function SuperAdminPortal({
                         return (
                           <div key={m.key} className="flex flex-col items-center w-full gap-2">
                             <span className={`text-[10px] font-mono font-bold tabular-nums ${isCurrent ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`}>
-                              {m.total > 0 
-                                ? (m.total >= 1000 ? `${(m.total / 1000).toFixed(1)}k MZN` : `${m.total} MZN`)
-                                : '0 MZN'}
+                              {formatCompactSystemCurrency(m.total, systemCurrency)}
                             </span>
                             <div 
                               style={{ height: `${heightPercent}%` }}
@@ -3594,7 +3595,7 @@ export default function SuperAdminPortal({
                                     ? 'bg-indigo-600 hover:bg-indigo-700' 
                                     : 'bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700'
                               }`}
-                              title={`${m.label}: ${m.total.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })} (${m.count} pagamentos)`}
+                              title={`${m.label}: ${formatSystemCurrency(m.total, systemCurrency)} (${m.count} pagamentos)`}
                             />
                             <span className={`text-xs ${isCurrent ? 'text-slate-800 dark:text-slate-100 font-bold' : 'text-slate-500 dark:text-slate-400'}`}>
                               {m.label} {isCurrent ? '(Atual)' : ''}
@@ -3612,21 +3613,19 @@ export default function SuperAdminPortal({
                         <AlertTriangle className="text-amber-500 w-5 h-5" /> Contas Próximas ao Vencimento
                       </h4>
                       <div className="space-y-3.5 max-h-72 overflow-y-auto">
-                        {productionTenants.map(t => {
-                          const daysLeft = Math.ceil((new Date(t.data_vencimento).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-                          const isCritical = daysLeft <= 7;
-                          return (
-                            <div key={t.id} className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
-                              <div className="min-w-0 pr-2">
-                                <p className="font-medium text-sm text-slate-800 dark:text-slate-100 truncate">{t.nome}</p>
-                                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">Vence em: {t.data_vencimento}</p>
-                              </div>
-                              <span className={`text-xs px-2.5 py-1 rounded-full font-bold tabular-nums shrink-0 ${isCritical ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300' : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'}`}>
-                                {daysLeft <= 0 ? 'Expirada' : `${daysLeft} dias`}
-                              </span>
+                        {dashboardMetrics.sortedTenantsByExpiry.map(({ tenant: t, daysLeft, isExpired, isCritical }) => (
+                          <div key={t.id} className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
+                            <div className="min-w-0 pr-2">
+                              <p className="font-medium text-sm text-slate-800 dark:text-slate-100 truncate">{t.nome}</p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                Vence em: {t.data_vencimento || 'N/D'}
+                              </p>
                             </div>
-                          );
-                        })}
+                            <span className={`text-xs px-2.5 py-1 rounded-full font-bold tabular-nums shrink-0 ${isCritical ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300' : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'}`}>
+                              {isExpired ? 'Expirada' : daysLeft !== null ? `${daysLeft} dias` : 'Sem data'}
+                            </span>
+                          </div>
+                        ))}
                         {productionTenants.length === 0 && (
                           <p className="text-slate-500 dark:text-slate-400 text-xs py-4 text-center">Nenhuma conta pendente ou vencendo.</p>
                         )}
@@ -3858,17 +3857,23 @@ export default function SuperAdminPortal({
                             </td>
                             <td className="px-6 py-4">
                               <span className="font-semibold text-slate-800 dark:text-slate-200">{activePlan?.nome || 'Personalizado'}</span>
-                              <p className="text-xs text-slate-400">{activePlan?.preco} MZN/mês</p>
+                              <p className="text-xs text-slate-400">{formatSystemCurrency(activePlan?.preco || 0, systemCurrency)}/mês</p>
                             </td>
                             <td className="px-6 py-4">
-                              <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold ${
-                                t.status === 'ativo' ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300' :
-                                t.status === 'suspenso' ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300' :
-                                'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
-                              }`}>
-                                {t.status === 'ativo' ? <CheckCircle className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
-                                {t.status.toUpperCase()}
-                              </span>
+                              {(() => {
+                                const expired = isTenantSubscriptionExpired(t);
+                                return (
+                                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold ${
+                                    expired ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300' :
+                                    t.status === 'ativo' ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300' :
+                                    t.status === 'suspenso' ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300' :
+                                    'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+                                  }`}>
+                                    {t.status === 'ativo' && !expired ? <CheckCircle className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
+                                    {expired ? 'EXPIRADA' : t.status.toUpperCase()}
+                                  </span>
+                                );
+                              })()}
                             </td>
                             <td className="px-6 py-4 font-mono text-xs">
                               {t.data_vencimento}
@@ -4089,7 +4094,7 @@ export default function SuperAdminPortal({
                         
                         <div className="mb-6">
                           <span className="text-3xl font-extrabold text-slate-900">
-                            {p.preco.toLocaleString('pt-BR', { style: 'currency', currency: 'MZN' })}
+                            {formatSystemCurrency(p.preco, systemCurrency)}
                           </span>
                           <span className="text-slate-400 text-xs">/período</span>
                         </div>
@@ -4211,13 +4216,16 @@ export default function SuperAdminPortal({
                         });
                       }}
                       onReloadTenants={async () => {
-                        const tenantsSnap = await getDocs(query(collection(db, 'tenants'), limit(100)));
+                        const tenantsSnap = await getDocs(query(collection(db, 'tenants'), limit(500)));
                         const tenantsList: any[] = [];
-                        tenantsSnap.forEach(d => tenantsList.push({ ...d.data(), id: d.id }));
+                        tenantsSnap.forEach((d) => {
+                          const t = { ...d.data(), id: d.id };
+                          if (isProductionTenantRecord(t as any)) tenantsList.push(t);
+                        });
                         setTenants(tenantsList);
                       }}
                       onReloadPayments={async () => {
-                        const paymentsSnap = await getDocs(query(collection(db, 'pagamentos'), limit(100)));
+                        const paymentsSnap = await getDocs(query(collection(db, 'pagamentos'), limit(1000)));
                         const paymentsList: any[] = [];
                         paymentsSnap.forEach(d => paymentsList.push({ ...d.data(), id: d.id }));
                         setPayments(paymentsList);
@@ -4977,6 +4985,116 @@ export default function SuperAdminPortal({
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {/* TAB: CONFIGURAÇÕES GLOBAIS & MOEDA DO SISTEMA */}
+            {(activeTab as string) === 'configuracoes_gerais' && (
+              <div className="space-y-6 animate-fadeIn">
+                <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+                    <div>
+                      <h3 className="font-bold font-sans text-lg text-slate-900 dark:text-white flex items-center gap-2">
+                        <DollarSign className="text-indigo-600 w-5 h-5" /> Moeda Padrão do Sistema Todo
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        Altera imediatamente a moeda exibida e cobrada no painel SuperAdmin, faturação SaaS, planos, pagamentos e portais das instituições.
+                      </p>
+                    </div>
+                    <span className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-xs font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
+                      Moeda Atual: {systemCurrency} ({systemCurrencyInfo.symbol})
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
+                        Selecionar Moeda Global
+                      </label>
+                      <select
+                        value={selectedSystemCurrency}
+                        onChange={(e) => setSelectedSystemCurrency(e.target.value as SupportedCurrencyCode)}
+                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        {SUPPORTED_CURRENCIES.map((cur) => (
+                          <option key={cur.code} value={cur.code}>
+                            {cur.code} — {cur.name} ({cur.symbol})
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-slate-400">
+                        {getCurrencyInfo(selectedSystemCurrency).stripeSupported
+                          ? 'Suportado nativamente no checkout automático Stripe e em lançamentos manuais.'
+                          : 'Para cobranças online Stripe, será aplicado fallback automático para USD mantendo a moeda selecionada no SGE.'}
+                      </p>
+                    </div>
+
+                    <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between space-y-3">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          Pré-visualização de Formatação
+                        </span>
+                        <p className="text-2xl font-black text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">
+                          {formatSystemCurrency(12500, selectedSystemCurrency)}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          Compacto para gráficos: {formatCompactSystemCurrency(12500, selectedSystemCurrency)}
+                        </p>
+                      </div>
+
+                      <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-2 border-t border-slate-200 dark:border-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={syncCurrencyToTenants}
+                          onChange={(e) => setSyncCurrencyToTenants(e.target.checked)}
+                          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span>
+                          Atualizar também a moeda padrão nas configurações de todas as instituições existentes ({productionTenants.length} instituições).
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      disabled={isSavingCurrency}
+                      onClick={async () => {
+                        setIsSavingCurrency(true);
+                        try {
+                          const { updatedTenantConfigs } = await saveSystemCurrency(
+                            selectedSystemCurrency,
+                            currentUserEmail,
+                            syncCurrencyToTenants
+                          );
+                          await auditLog(
+                            'Alterar Moeda Global',
+                            'PlatformSettings',
+                            'platform_settings',
+                            `Moeda do sistema alterada para ${selectedSystemCurrency}${syncCurrencyToTenants ? ` (${updatedTenantConfigs} configurações institucionais sincronizadas)` : ''}.`
+                          );
+                          showSystemNotification(
+                            `Moeda do sistema alterada para ${selectedSystemCurrency} com sucesso.`,
+                            'sucesso'
+                          );
+                        } catch (err: any) {
+                          console.error('Erro ao alterar moeda global:', err);
+                          showSystemNotification(
+                            `Erro ao atualizar moeda global: ${err?.message || err}`,
+                            'erro'
+                          );
+                        } finally {
+                          setIsSavingCurrency(false);
+                        }
+                      }}
+                      className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs shadow-sm flex items-center gap-2 transition cursor-pointer"
+                    >
+                      {isSavingCurrency ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                      Aplicar Moeda em Todo o Sistema
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -6151,7 +6269,7 @@ export default function SuperAdminPortal({
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-800 dark:text-slate-100 cursor-pointer"
                   >
                     {plans.map(p => (
-                      <option key={p.id} value={p.id}>{p.nome} - MT {p.preco}/mês</option>
+                      <option key={p.id} value={p.id}>{p.nome} - {formatSystemCurrency(p.preco, systemCurrency)}/mês</option>
                     ))}
                   </select>
                 </div>
@@ -6403,7 +6521,7 @@ export default function SuperAdminPortal({
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Preço Mensal (MZN)</label>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Preço Mensal ({systemCurrency})</label>
                   <input 
                     type="number"
                     required
@@ -6621,7 +6739,7 @@ export default function SuperAdminPortal({
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Valor Registrado (MZN)</label>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Valor Registrado ({systemCurrency})</label>
                   <input 
                     type="number"
                     required
@@ -6726,7 +6844,7 @@ export default function SuperAdminPortal({
                 <div>
                   <span className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Valor</span>
                   <p className="font-bold font-mono text-indigo-600 dark:text-indigo-400 text-base">
-                    {viewingPayment.valor.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}
+                    {formatSystemCurrency(viewingPayment.valor, systemCurrency)}
                   </p>
                 </div>
                 <div>

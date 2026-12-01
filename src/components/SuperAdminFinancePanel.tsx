@@ -42,6 +42,17 @@ import {
   refundStripeCharge 
 } from "../lib/stripe-client";
 
+import {
+  SUPPORTED_CURRENCIES,
+  formatSystemCurrency,
+  useSystemCurrency
+} from "../lib/currency";
+import { isProductionTenantRecord } from "../lib/portalNavigation";
+import {
+  isValidProductionPaymentDoc,
+  normalizePaymentStatus
+} from "../lib/superAdminMetrics";
+
 export interface SuperAdminFinancePanelProps {
   payments: any[];
   tenants: any[];
@@ -63,6 +74,7 @@ export function SuperAdminFinancePanel({
   onReloadTenants,
   onReloadPayments
 }: SuperAdminFinancePanelProps) {
+  const systemCurrency = useSystemCurrency();
   const [subTab, setSubTab] = useState<"dashboard" | "history" | "gateways" | "stripe">("dashboard");
   const [isSyncingStripe, setIsSyncingStripe] = useState(false);
   const [stripeSyncResult, setStripeSyncResult] = useState<any | null>(null);
@@ -187,15 +199,20 @@ export function SuperAdminFinancePanel({
     banco: "",
     conta_iban: "",
     swift: "",
-    moeda: "MZN"
+    moeda: systemCurrency as string
   });
 
   const [gatewayForm, setGatewayForm] = useState({
     name: "Stripe",
     publicKey: "",
     secretKey: "",
-    moeda: "MZN"
+    moeda: systemCurrency as string
   });
+
+  useEffect(() => {
+    setBankForm((prev) => ({ ...prev, moeda: systemCurrency }));
+    setGatewayForm((prev) => ({ ...prev, moeda: systemCurrency }));
+  }, [systemCurrency]);
 
   const [paymentForm, setPaymentForm] = useState({
     tenant_id: "",
@@ -252,7 +269,7 @@ export function SuperAdminFinancePanel({
         docRef.id,
         `Conta no banco ${bankForm.banco} cadastrada para recebimento em ${bankForm.moeda}.`
       );
-      setBankForm({ titular: "", nif: "", banco: "", conta_iban: "", swift: "", moeda: "MZN" });
+      setBankForm({ titular: "", nif: "", banco: "", conta_iban: "", swift: "", moeda: systemCurrency });
       setIsBankModalOpen(false);
       loadFinanceConfigs();
     } catch (err: any) {
@@ -303,7 +320,7 @@ export function SuperAdminFinancePanel({
         docRef.id,
         `Gateway ${gatewayForm.name} configurado para moeda ${gatewayForm.moeda} (Chave Secreta cifrada em KMS).`
       );
-      setGatewayForm({ name: "Stripe", publicKey: "", secretKey: "", moeda: "MZN" });
+      setGatewayForm({ name: "Stripe", publicKey: "", secretKey: "", moeda: systemCurrency });
       setIsGatewayModalOpen(false);
       loadFinanceConfigs();
     } catch (err: any) {
@@ -374,7 +391,7 @@ export function SuperAdminFinancePanel({
           "Ajustar Subscrição - Desconto Manual",
           "Tenant",
           selectedTenantForAdjust.id,
-          `Concedido desconto manual de ${selectedTenantForAdjust.currency || "MZN"} ${discountVal}. Motivo: ${adjustReason}`
+          `Concedido desconto manual de ${formatSystemCurrency(discountVal, selectedTenantForAdjust.currency || systemCurrency)}. Motivo: ${adjustReason}`
         );
       } else if (adjustType === "suspend") {
         await updateDoc(tenantRef, {
@@ -392,7 +409,7 @@ export function SuperAdminFinancePanel({
       // Success notification
       const popup = document.createElement("div");
       popup.className = "fixed bottom-5 right-5 bg-indigo-600 text-white font-bold text-xs px-4 py-3 rounded-xl shadow-2xl z-50 animate-bounce";
-      popup.innerHTML = `✅ Ajuste financeiro processado e registrado na auditoria!`;
+      popup.textContent = "Ajuste financeiro processado e registrado na auditoria!";
       document.body.appendChild(popup);
       setTimeout(() => popup.remove(), 6000);
 
@@ -432,7 +449,7 @@ export function SuperAdminFinancePanel({
         "Lançamento Manual de Pagamento",
         "Pagamento",
         docRef.id,
-        `Lancamento de ${paymentForm.metodo} de valor MZN ${paymentForm.valor} para ${selectedTenant?.nome}.`
+        `Lançamento de ${paymentForm.metodo} de valor ${formatSystemCurrency(paymentForm.valor, systemCurrency)} para ${selectedTenant?.nome}.`
       );
 
       // Auto extend tenant expiration on successful launch
@@ -462,7 +479,7 @@ export function SuperAdminFinancePanel({
       let csvContent = "data:text/csv;charset=utf-8,";
       csvContent += "ID,Cliente/Instituicao,Valor,Data Vencimento,Data Pagamento,Metodo,Status\n";
 
-      payments.forEach(p => {
+      validPayments.forEach(p => {
         csvContent += `"${p.id}","${p.tenant_nome || "—"}",${p.valor},"${p.data_vencimento}","${p.data_pagamento || "—"}","${p.metodo}","${p.status}"\n`;
       });
 
@@ -478,15 +495,25 @@ export function SuperAdminFinancePanel({
     }
   };
 
-  // Totals calculations
-  const totalPaid = payments.filter(p => p.status === "Pago").reduce((sum, p) => sum + (p.valor || 0), 0);
-  const totalPending = payments.filter(p => p.status === "Pendente").reduce((sum, p) => sum + (p.valor || 0), 0);
-  const totalOverdue = payments.filter(p => p.status === "Atrasado").reduce((sum, p) => sum + (p.valor || 0), 0);
+  // Filtered production tenants & valid payments calculations
+  const productionTenants = tenants.filter((t) => isProductionTenantRecord(t));
+  const productionTenantIds = new Set(productionTenants.map((t) => t.id));
+  const validPayments = payments.filter((p) =>
+    isValidProductionPaymentDoc(p, productionTenantIds, productionTenants.length > 0)
+  );
+
+  const paidPayments = validPayments.filter((p) => normalizePaymentStatus(p.status) === "pago");
+  const pendingPayments = validPayments.filter((p) => normalizePaymentStatus(p.status) === "pendente");
+  const overduePayments = validPayments.filter((p) => normalizePaymentStatus(p.status) === "atrasado");
+
+  const totalPaid = paidPayments.reduce((sum, p) => sum + (Number(p.valor) || 0), 0);
+  const totalPending = pendingPayments.reduce((sum, p) => sum + (Number(p.valor) || 0), 0);
+  const totalOverdue = overduePayments.reduce((sum, p) => sum + (Number(p.valor) || 0), 0);
 
   // Filtered payments list
-  const filteredPayments = payments.filter(p => {
+  const filteredPayments = validPayments.filter((p) => {
     if (statusFilter === "todos") return true;
-    return p.status === statusFilter;
+    return normalizePaymentStatus(p.status) === normalizePaymentStatus(statusFilter);
   });
 
   return (
@@ -545,36 +572,36 @@ export function SuperAdminFinancePanel({
               <TrendingUp className="w-5 h-5 text-emerald-600 mb-2" />
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Total Recebido</p>
               <h3 className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
-                {totalPaid.toLocaleString("pt-MZ", { style: "currency", currency: "MZN" })}
+                {formatSystemCurrency(totalPaid, systemCurrency)}
               </h3>
-              <p className="text-slate-400 text-xs mt-1">{payments.filter(p => p.status === "Pago").length} transações liquidadas</p>
+              <p className="text-slate-400 text-xs mt-1">{paidPayments.length} transações liquidadas</p>
             </div>
 
             <div className="bg-slate-50 dark:bg-slate-950 p-5 rounded-2xl border border-slate-200/50 dark:border-slate-800 shadow-sm">
               <Clock className="w-5 h-5 text-amber-600 mb-2" />
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Receita Pendente</p>
               <h3 className="text-2xl font-black text-amber-600 dark:text-amber-400 mt-1 font-mono">
-                {totalPending.toLocaleString("pt-MZ", { style: "currency", currency: "MZN" })}
+                {formatSystemCurrency(totalPending, systemCurrency)}
               </h3>
-              <p className="text-slate-400 text-xs mt-1">{payments.filter(p => p.status === "Pendente").length} faturas aguardando</p>
+              <p className="text-slate-400 text-xs mt-1">{pendingPayments.length} faturas aguardando</p>
             </div>
 
             <div className="bg-slate-50 dark:bg-slate-950 p-5 rounded-2xl border border-slate-200/50 dark:border-slate-800 shadow-sm">
               <AlertTriangle className="w-5 h-5 text-rose-600 mb-2" />
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Inadimplência (Atrasado)</p>
               <h3 className="text-2xl font-black text-rose-600 dark:text-rose-400 mt-1 font-mono">
-                {totalOverdue.toLocaleString("pt-MZ", { style: "currency", currency: "MZN" })}
+                {formatSystemCurrency(totalOverdue, systemCurrency)}
               </h3>
-              <p className="text-slate-400 text-xs mt-1">{payments.filter(p => p.status === "Atrasado").length} cobranças em mora</p>
+              <p className="text-slate-400 text-xs mt-1">{overduePayments.length} cobranças em mora</p>
             </div>
 
             <div className="bg-slate-50 dark:bg-slate-950 p-5 rounded-2xl border border-slate-200/50 dark:border-slate-800 shadow-sm">
               <Building className="w-5 h-5 text-indigo-600 mb-2" />
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Total Instituições</p>
               <h3 className="text-2xl font-black text-slate-900 dark:text-white mt-1">
-                {tenants.length}
+                {productionTenants.length}
               </h3>
-              <p className="text-slate-400 text-xs mt-1">{tenants.filter(t => t.status === "ativo").length} unidades ativas no SaaS</p>
+              <p className="text-slate-400 text-xs mt-1">{productionTenants.filter(t => t.status === "ativo").length} unidades ativas no SaaS</p>
             </div>
           </div>
 
@@ -606,7 +633,7 @@ export function SuperAdminFinancePanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
-                  {tenants.map(t => {
+                  {productionTenants.map(t => {
                     const planInfo = plans.find(p => p.id === t.plano_id);
                     return (
                       <tr key={t.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/20">
@@ -628,7 +655,7 @@ export function SuperAdminFinancePanel({
                           ) : null}
                         </td>
                         <td className="px-6 py-4 font-semibold text-emerald-600 dark:text-emerald-400 font-mono">
-                          {t.manual_discount ? `MZN ${t.manual_discount}` : "—"}
+                          {t.manual_discount ? formatSystemCurrency(t.manual_discount, systemCurrency) : "—"}
                         </td>
                         <td className="px-6 py-4">
                           <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
@@ -712,7 +739,7 @@ export function SuperAdminFinancePanel({
                     <td className="px-6 py-4 font-mono text-xs font-bold text-indigo-600 dark:text-indigo-400">{p.id}</td>
                     <td className="px-6 py-4 font-bold text-slate-900 dark:text-white">{p.tenant_nome}</td>
                     <td className="px-6 py-4 font-mono font-bold">
-                      {p.valor.toLocaleString("pt-MZ", { style: "currency", currency: "MZN" })}
+                      {formatSystemCurrency(p.valor, systemCurrency)}
                     </td>
                     <td className="px-6 py-4 font-mono text-xs">{p.data_vencimento}</td>
                     <td className="px-6 py-4 text-xs font-medium text-slate-500 dark:text-slate-400">{p.metodo}</td>
@@ -836,7 +863,7 @@ export function SuperAdminFinancePanel({
                   <div key={idx} className="p-2.5 rounded bg-slate-900 border border-slate-800 font-mono text-[11px]">
                     <p className="font-bold text-white">{p.planId}</p>
                     <p className="text-slate-400 text-[10px]">Price ID: {p.stripePriceId}</p>
-                    <p className="text-emerald-400 font-bold">${p.amount} /mês</p>
+                    <p className="text-emerald-400 font-bold">{formatSystemCurrency(p.amount, systemCurrency)} /mês</p>
                   </div>
                 ))}
               </div>
@@ -851,7 +878,7 @@ export function SuperAdminFinancePanel({
                 <p className="text-xs text-slate-400">Controle o status de cobrança recorrente e cartões associados a cada colégio.</p>
               </div>
               <span className="text-xs font-bold text-slate-500 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full">
-                {tenants.length} Escolas
+                {productionTenants.length} Escolas
               </span>
             </div>
 
@@ -867,7 +894,7 @@ export function SuperAdminFinancePanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
-                  {tenants.map((t) => (
+                  {productionTenants.map((t) => (
                     <tr key={t.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition">
                       <td className="p-4 font-bold text-slate-900 dark:text-white">
                         {t.nome}
@@ -1119,10 +1146,11 @@ export function SuperAdminFinancePanel({
                     onChange={(e) => setBankForm({...bankForm, moeda: e.target.value})}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-250 dark:border-slate-800 rounded-lg p-2 text-sm text-slate-800 dark:text-white"
                   >
-                    <option value="MZN">Metical (MZN)</option>
-                    <option value="BRL">Real (BRL)</option>
-                    <option value="EUR">Euro (EUR)</option>
-                    <option value="USD">Dólar (USD)</option>
+                    {SUPPORTED_CURRENCIES.map((cur) => (
+                      <option key={cur.code} value={cur.code}>
+                        {cur.name} ({cur.code})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1193,9 +1221,9 @@ export function SuperAdminFinancePanel({
                   onChange={(e) => setGatewayForm({...gatewayForm, moeda: e.target.value})}
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-250 dark:border-slate-800 rounded-lg p-2 text-sm text-slate-800 dark:text-white"
                 >
-                  <option value="MZN">Metical (MZN)</option>
-                  <option value="BRL">Real (BRL)</option>
-                  <option value="USD">Dólar (USD)</option>
+                  {SUPPORTED_CURRENCIES.map((cur) => (
+                    <option key={cur.code} value={cur.code}>{cur.name} ({cur.code})</option>
+                  ))}
                 </select>
               </div>
 
@@ -1229,7 +1257,7 @@ export function SuperAdminFinancePanel({
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-250 dark:border-slate-800 rounded-lg p-2 text-sm text-slate-800 dark:text-white"
                 >
                   <option value="" disabled>Selecione uma escola...</option>
-                  {tenants.map(t => (
+                  {productionTenants.map(t => (
                     <option key={t.id} value={t.id}>{t.nome}</option>
                   ))}
                 </select>
@@ -1237,7 +1265,7 @@ export function SuperAdminFinancePanel({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-slate-500 font-bold mb-1">Valor do Pagamento</label>
+                  <label className="block text-xs text-slate-500 font-bold mb-1">Valor do Pagamento ({systemCurrency})</label>
                   <input 
                     type="number" 
                     value={paymentForm.valor}
@@ -1318,7 +1346,7 @@ export function SuperAdminFinancePanel({
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-250 dark:border-slate-800 rounded-lg p-2 text-sm text-slate-800 dark:text-white font-bold"
                 >
                   <option value="" disabled>Selecione...</option>
-                  {tenants.map(t => (
+                  {productionTenants.map(t => (
                     <option key={t.id} value={t.id}>{t.nome}</option>
                   ))}
                 </select>
@@ -1366,7 +1394,7 @@ export function SuperAdminFinancePanel({
               {adjustType !== "suspend" && (
                 <div>
                   <label className="block text-xs text-slate-500 font-bold mb-1">
-                    {adjustType === "discount" ? "Valor de Abatimento (MZN)" : "Dias Adicionais de Trial"}
+                    {adjustType === "discount" ? `Valor de Abatimento (${systemCurrency})` : "Dias Adicionais de Trial"}
                   </label>
                   <input 
                     type="number" 

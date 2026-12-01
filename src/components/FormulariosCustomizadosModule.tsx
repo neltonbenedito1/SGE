@@ -45,12 +45,10 @@ import {
   collection, 
   doc, 
   getDocs, 
-  setDoc, 
-  updateDoc, 
-  deleteDoc, 
   query, 
   where 
 } from 'firebase/firestore';
+import { setDoc, updateDoc, deleteDoc } from '../lib/guardedFirestore';
 import { db } from '../lib/firebase';
 import {
   getOrFetchCached,

@@ -360,12 +360,20 @@ export function registerAllAsyncJobHandlers(deps: AsyncHandlersDependencies): vo
 
         if (tenantId && tenantId !== 'guest') {
           await updateProgress(45, 'A activar assinatura do tenant...');
+          const existingSnap = await db.collection('tenants').doc(tenantId).get();
+          const currentExp = existingSnap.exists ? (existingSnap.data() as any)?.data_vencimento : undefined;
+          const { calculateNextRenewalDate } = await import('../../src/lib/subscriptionUtils');
+          const nextVencimento = calculateNextRenewalDate(currentExp, 1);
+          const todayIso = new Date().toISOString().split('T')[0];
+
           await db.collection('tenants').doc(tenantId).set(
             {
               status: 'ativo',
               plano_id: planId,
               stripe_customer_id: session.customer || null,
               stripe_subscription_id: session.subscription || null,
+              data_vencimento: nextVencimento,
+              data_renovacao: todayIso,
               last_payment_at: new Date().toISOString(),
             },
             { merge: true }
@@ -390,7 +398,7 @@ export function registerAllAsyncJobHandlers(deps: AsyncHandlersDependencies): vo
             entity: 'Tenant',
             entity_id: tenantId,
             tenant_id: tenantId,
-            after_state: { status: 'ativo', planId, stripeEventId: event.id },
+            after_state: { status: 'ativo', planId, data_vencimento: nextVencimento, stripeEventId: event.id },
           });
         }
         break;
@@ -400,8 +408,18 @@ export function registerAllAsyncJobHandlers(deps: AsyncHandlersDependencies): vo
         const invoice = event.data?.object || {};
         const tenantId = invoice.metadata?.schoolId || invoice.lines?.data?.[0]?.metadata?.schoolId;
         if (tenantId) {
+          const existingSnap = await db.collection('tenants').doc(tenantId).get();
+          const currentExp = existingSnap.exists ? (existingSnap.data() as any)?.data_vencimento : undefined;
+          const { calculateNextRenewalDate } = await import('../../src/lib/subscriptionUtils');
+          const nextVencimento = calculateNextRenewalDate(currentExp, 1);
+          const todayIso = new Date().toISOString().split('T')[0];
           await db.collection('tenants').doc(tenantId).set(
-            { status: 'ativo', last_payment_at: new Date().toISOString() },
+            {
+              status: 'ativo',
+              data_vencimento: nextVencimento,
+              data_renovacao: todayIso,
+              last_payment_at: new Date().toISOString(),
+            },
             { merge: true }
           );
         }

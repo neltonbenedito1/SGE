@@ -29,12 +29,10 @@ import {
   query, 
   where, 
   getDocs, 
-  addDoc, 
-  updateDoc, 
-  deleteDoc, 
   doc, 
   onSnapshot 
 } from 'firebase/firestore';
+import { addDoc, updateDoc, deleteDoc } from '../lib/guardedFirestore';
 import { db } from '../lib/firebase';
 import { 
   PlanoAula, 

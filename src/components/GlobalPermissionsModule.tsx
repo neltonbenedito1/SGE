@@ -32,7 +32,8 @@ import {
   Filter
 } from 'lucide-react';
 import { db } from '../lib/firebase';
-import { collection, getDocs, doc, setDoc, updateDoc, deleteDoc, onSnapshot, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, doc, onSnapshot } from 'firebase/firestore';
+import { setDoc, updateDoc, deleteDoc, writeBatch } from '../lib/guardedFirestore';
 import { UserCategoryPermission, ModulePermissionConfig, ModuleActions } from '../types';
 import {
   SYSTEM_MODULES,

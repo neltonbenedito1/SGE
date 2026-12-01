@@ -45,6 +45,7 @@ import {
   TipoInstituicao 
 } from '../../types';
 import { getInstitutionConfig } from '../../config/institutionTypes';
+import { formatSystemCurrency, useSystemCurrency } from '../../lib/currency';
 
 export interface ProcessoAlunoFichaProps {
   estudante?: Estudante;
@@ -83,6 +84,7 @@ export const ProcessoAlunoFicha: React.FC<ProcessoAlunoFichaProps> = ({
   onClose,
   onUpdateInscricaoStatus
 }) => {
+  const systemCurrency = useSystemCurrency();
   const estudante = propEstudante || student!;
   const tipoInst: TipoInstituicao = tenantTipoInstituicao || (tenant?.tipoInstituicao as TipoInstituicao) || 'escola';
   const config = getInstitutionConfig(tipoInst);
@@ -698,7 +700,7 @@ export const ProcessoAlunoFicha: React.FC<ProcessoAlunoFichaProps> = ({
                       <tr key={f.id}>
                         <td className="p-3 font-semibold">{f.descricao}</td>
                         <td className="p-3">{f.data_vencimento}</td>
-                        <td className="p-3 text-right font-mono font-bold">{f.valor.toLocaleString()} MT</td>
+                        <td className="p-3 text-right font-mono font-bold">{formatSystemCurrency(f.valor, systemCurrency)}</td>
                         <td className="p-3 text-center">
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                             f.status === 'Pago' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'

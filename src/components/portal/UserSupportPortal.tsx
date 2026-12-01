@@ -16,6 +16,7 @@ import {
   ChevronLeft,
   ChevronRight,
   AlertTriangle,
+  Lock,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
 import { getCookie } from '../../lib/cookies';
@@ -34,6 +35,10 @@ interface UserSupportPortalProps {
   tipoInstituicao?: TipoInstituicao;
   showNotification?: (message: string, type?: 'sucesso' | 'erro' | 'info') => void;
   sandboxTenantId?: string;
+  isExpired?: boolean;
+  expiryDate?: string;
+  isAdmin?: boolean;
+  onOpenRenewal?: () => void;
 }
 
 async function buildPortalHeaders(
@@ -89,9 +94,15 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
   tipoInstituicao,
   showNotification,
   sandboxTenantId,
+  isExpired = false,
+  expiryDate,
+  isAdmin = false,
+  onOpenRenewal,
 }) => {
   const { t } = useTranslation('common');
   const features = useInstitutionFeatures(tipoInstituicao);
+  const [serverBlockedExpired, setServerBlockedExpired] = useState(false);
+  const subscriptionLocked = Boolean(isExpired || serverBlockedExpired);
 
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [total, setTotal] = useState(0);
@@ -147,15 +158,18 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
     try {
       const headers = await buildPortalHeaders(false, undefined, sandboxTenantId);
       const res = await fetch('/api/support/meta', { headers, credentials: 'include' });
-      if (!res.ok) return;
-      const data = await res.json();
-      setDepartments(Array.isArray(data.departments) ? data.departments : []);
-      setCategories(Array.isArray(data.categories) ? data.categories : ['Geral']);
+      if (res.ok) {
+        const data = await res.json();
+        setDepartments(Array.isArray(data.departments) ? data.departments : []);
+        setCategories(Array.isArray(data.categories) ? data.categories : ['Geral']);
+        if (data.subscriptionExpired) setServerBlockedExpired(true);
+      }
     } catch {}
   }, [sandboxTenantId]);
 
   const loadTickets = useCallback(
     async (silent = false) => {
+      if (subscriptionLocked) return;
       if (!silent) setLoadingList(true);
       try {
         const params = new URLSearchParams();
@@ -171,6 +185,10 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
           credentials: 'include',
         });
         const data = await res.json().catch(() => ({}));
+        if (res.status === 403 && data?.code === 'subscription_expired') {
+          setServerBlockedExpired(true);
+          return;
+        }
         if (!res.ok) throw new Error(data.error || 'Erro ao carregar solicitações.');
         setTickets(Array.isArray(data.items) ? data.items : []);
         setTotal(Number(data.total || 0));
@@ -182,15 +200,20 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
         if (!silent) setLoadingList(false);
       }
     },
-    [page, scope, filterEstado, searchQuery, sandboxTenantId]
+    [page, scope, filterEstado, searchQuery, sandboxTenantId, subscriptionLocked]
   );
 
   const loadDetail = useCallback(async (ticketId: string, silent = false) => {
+    if (subscriptionLocked) return;
     if (!silent) setLoadingDetail(true);
     try {
       const headers = await buildPortalHeaders(false, undefined, sandboxTenantId);
       const res = await fetch(`/api/support/tickets/${ticketId}`, { headers, credentials: 'include' });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 403 && data?.code === 'subscription_expired') {
+        setServerBlockedExpired(true);
+        return;
+      }
       if (!res.ok) throw new Error(data.error || 'Erro ao carregar detalhes do pedido.');
       setSelectedTicket(data.ticket || null);
       setMessages(Array.isArray(data.messages) ? data.messages : []);
@@ -200,7 +223,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
     } finally {
       if (!silent) setLoadingDetail(false);
     }
-  }, [sandboxTenantId]);
+  }, [sandboxTenantId, subscriptionLocked]);
 
   useEffect(() => {
     void loadMeta();
@@ -211,20 +234,23 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
   }, [scope, filterEstado, searchQuery]);
 
   useEffect(() => {
-    void loadTickets(false);
-  }, [loadTickets]);
+    if (!subscriptionLocked) {
+      void loadTickets(false);
+    }
+  }, [loadTickets, subscriptionLocked]);
 
   useEffect(() => {
-    if (selectedId) {
+    if (selectedId && !subscriptionLocked) {
       void loadDetail(selectedId, false);
     } else {
       setSelectedTicket(null);
       setMessages([]);
       setRating(null);
     }
-  }, [selectedId, loadDetail]);
+  }, [selectedId, loadDetail, subscriptionLocked]);
 
   useEffect(() => {
+    if (subscriptionLocked) return;
     const timer = window.setInterval(() => {
       if (document.hidden) return;
       void loadTickets(true);
@@ -233,7 +259,7 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
       }
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [loadTickets, loadDetail, selectedId]);
+  }, [loadTickets, loadDetail, selectedId, subscriptionLocked]);
 
   useEffect(() => {
     return () => {
@@ -441,6 +467,35 @@ export const UserSupportPortal: React.FC<UserSupportPortalProps> = ({
       setSubmittingRating(false);
     }
   };
+
+  if (subscriptionLocked) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/60 rounded-2xl p-8 max-w-2xl mx-auto my-8 text-center space-y-4 shadow-sm">
+        <div className="w-14 h-14 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-800">
+          <Lock className="w-7 h-7" />
+        </div>
+        <div className="space-y-2">
+          <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+            Função Indisponível: Solicitação de Assistência Bloqueada
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-lg mx-auto">
+            A data de renovação da conta desta instituição expirou{expiryDate ? ` (${expiryDate})` : ''}. Enquanto a subscrição não for renovada, a abertura e gestão de solicitações de assistência encontram-se bloqueadas para todos os utilizadores e unidades associadas.
+          </p>
+        </div>
+        {isAdmin && onOpenRenewal && (
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={onOpenRenewal}
+              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer transition-colors"
+            >
+              Renovar Subscrição Agora
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SupportAiCapabilities } from './shared/aiCapabilities';
+export type { SupportAiCapabilities, AiCapabilityKey } from './shared/aiCapabilities';
+
 import type { AiProviderId } from './shared/aiModels';
 
 // Super Admin Entities
@@ -1556,6 +1559,7 @@ export interface SupportAiAgentConfig {
   n8n_webhook_url?: string;
   n8n_workflow?: N8nWorkflowDefinition | null;
   n8n_workflow_configurado?: boolean;
+  capacidades_acesso?: SupportAiCapabilities;
   fallback_departamento_id?: string;
   fallback_departamento_nome?: string;
   total_interacoes: number;
@@ -1595,6 +1599,7 @@ export interface SupportAiSandboxResult {
   escalonar_humano: boolean;
   motivo_escalonamento?: string;
   artigos_faq_usados: SupportAiFaqReference[];
+  contexto_usado?: string[];
   latencia_ms: number;
   workflow_traces?: N8nNodeExecutionTrace[];
 }

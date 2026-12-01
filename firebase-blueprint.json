@@ -492,6 +492,7 @@
         "auto_responder_tickets": { "type": "boolean" },
         "palavras_chave_escalonamento": { "type": "array" },
         "n8n_webhook_url": { "type": "string" },
+        "capacidades_acesso": { "type": "object", "description": "Checklist of authorized read-only capabilities and context scopes for AI response formulation" },
         "fallback_departamento_id": { "type": "string" },
         "total_interacoes": { "type": "number" },
         "total_escalonamentos": { "type": "number" },
@@ -638,6 +639,17 @@
         "created_at": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "agent_id", "tenant_id", "version_number", "label", "workflow"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform configuration including active system-wide currency",
+      "type": "object",
+      "properties": {
+        "currency": { "type": "string", "enum": ["MZN", "USD", "EUR", "ZAR", "BRL", "AOA", "GBP"] },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "updated_by": { "type": "string" }
+      },
+      "required": ["currency", "updated_at"]
     }
   },
   "firestore": {
@@ -792,6 +804,10 @@
     "/support_ai_workflow_versions/{id}": {
       "schema": { "$ref": "#/entities/WorkflowVersion" },
       "description": "Version and draft snapshots for n8n agent workflows"
+    },
+    "/system_config/platform_settings": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global SuperAdmin platform settings such as system-wide currency"
     }
   }
 }

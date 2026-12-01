@@ -23,7 +23,8 @@ import { PasswordPolicyIndicator } from './PasswordPolicyIndicator';
 import { validatePasswordPolicy } from '../shared/passwordPolicy';
 import { getCookie } from '../lib/cookies';
 import { db, auth, registerUserInFirebaseAuth } from '../lib/firebase';
-import { collection, doc, setDoc, getDocs } from 'firebase/firestore';
+import { collection, doc, getDocs } from 'firebase/firestore';
+import { setDoc } from '../lib/guardedFirestore';
 
 interface SederAdministracaoSectionProps {
   currentSuperAdminEmail: string;

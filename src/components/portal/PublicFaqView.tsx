@@ -12,6 +12,7 @@ import {
   ChevronRight,
   RefreshCw,
   HelpCircle,
+  Lock,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
 import { getCookie } from '../../lib/cookies';
@@ -22,6 +23,8 @@ import type { FaqArticle, FaqCategory, FaqTipo, TipoInstituicao } from '../../ty
 interface PublicFaqViewProps {
   tipoInstituicao?: TipoInstituicao;
   onOpenSupport?: () => void;
+  supportBlocked?: boolean;
+  onBlockedSupport?: () => void;
 }
 
 async function buildPortalHeaders(): Promise<Record<string, string>> {
@@ -37,7 +40,12 @@ async function buildPortalHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
-export const PublicFaqView: React.FC<PublicFaqViewProps> = ({ tipoInstituicao, onOpenSupport }) => {
+export const PublicFaqView: React.FC<PublicFaqViewProps> = ({
+  tipoInstituicao,
+  onOpenSupport,
+  supportBlocked = false,
+  onBlockedSupport,
+}) => {
   const { t } = useTranslation('common');
   const features = useInstitutionFeatures(tipoInstituicao);
 
@@ -138,10 +146,22 @@ export const PublicFaqView: React.FC<PublicFaqViewProps> = ({ tipoInstituicao, o
           {onOpenSupport && (
             <button
               type="button"
-              onClick={onOpenSupport}
-              className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer shrink-0"
+              onClick={() => {
+                if (supportBlocked) {
+                  onBlockedSupport?.();
+                  return;
+                }
+                onOpenSupport();
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1.5 ${
+                supportBlocked
+                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-not-allowed border border-slate-300 dark:border-slate-700'
+                  : 'bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer'
+              }`}
+              title={supportBlocked ? 'Função indisponível: conta expirada' : undefined}
             >
-              {t('helpdesk.open_ticket_portal')}
+              {supportBlocked && <Lock className="w-3.5 h-3.5" />}
+              <span>{t('helpdesk.open_ticket_portal')}</span>
             </button>
           )}
         </div>

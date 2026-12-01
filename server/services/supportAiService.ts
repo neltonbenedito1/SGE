@@ -40,7 +40,16 @@ import {
 } from './supportWorkflowEngine';
 import { validateWorkflowGraph } from '../../src/shared/workflowValidation';
 import { createWorkflowVersionSnapshot } from './workflowResourcesService';
+import {
+  AI_CAPABILITIES_CATALOG,
+  normalizeAiCapabilities,
+} from '../../src/shared/aiCapabilities';
+import {
+  collectAiAuthorizedContext,
+  type AiAuthorizedContextBlock,
+} from './supportAiContextService';
 import type {
+  AiCapabilityKey,
   FaqArticle,
   FaqVisibilidade,
   N8nNodeExecutionTrace,
@@ -50,6 +59,7 @@ import type {
   SupportAgentStatus,
   SupportAiAgentConfig,
   SupportAiAgentWithConfig,
+  SupportAiCapabilities,
   SupportAiExecutionMode,
   SupportAiFaqReference,
   SupportAiModel,
@@ -361,6 +371,7 @@ function mapAiConfigDoc(
     n8n_webhook_url: data.n8n_webhook_url ? String(data.n8n_webhook_url) : '',
     n8n_workflow: workflow,
     n8n_workflow_configurado: isN8nWorkflowConfigured(workflow),
+    capacidades_acesso: normalizeAiCapabilities(data.capacidades_acesso),
     fallback_departamento_id: fbDeptId,
     fallback_departamento_nome: (fbDeptId && deptNameMap?.get(fbDeptId)) || String(data.fallback_departamento_nome || ''),
     total_interacoes: Number(data.total_interacoes ?? 0),
@@ -537,6 +548,7 @@ export async function createSupportAiAgent(
     palavras_chave_escalonamento: string[];
     n8n_webhook_url?: string;
     n8n_workflow?: N8nWorkflowDefinition;
+    capacidades_acesso?: Partial<SupportAiCapabilities>;
     fallback_departamento_id?: string;
     idempotencyKey?: string;
   },
@@ -643,6 +655,7 @@ export async function createSupportAiAgent(
     palavras_chave_escalonamento: keywords,
     n8n_webhook_url: safeWebhookUrl,
     ...(initialWorkflow ? { n8n_workflow: initialWorkflow } : {}),
+    capacidades_acesso: normalizeAiCapabilities(input.capacidades_acesso),
     fallback_departamento_id: input.fallback_departamento_id || input.departamento_id,
     fallback_departamento_nome: fallbackDeptNome || deptNome,
     total_interacoes: 0,
@@ -681,6 +694,7 @@ export async function createSupportAiAgent(
       n8n_workflow_configurado: isN8nWorkflowConfigured(initialWorkflow),
       limiar_confianca: publicConfig.limiar_confianca,
       usar_apenas_faq_autorizada: publicConfig.usar_apenas_faq_autorizada,
+      capacidades_acesso: publicConfig.capacidades_acesso,
       departamento_id: agentDoc.departamento_id,
     },
     ip: meta?.ip,
@@ -713,6 +727,7 @@ export async function updateSupportAiAgent(
     palavras_chave_escalonamento: string[];
     n8n_webhook_url: string;
     n8n_workflow: N8nWorkflowDefinition;
+    capacidades_acesso: Partial<SupportAiCapabilities>;
     fallback_departamento_id: string;
   }>,
   actor: AuthenticatedUser,
@@ -837,6 +852,12 @@ export async function updateSupportAiAgent(
         : beforeConfig.palavras_chave_escalonamento,
     n8n_webhook_url: nextWebhookUrl,
     ...(nextWorkflow ? { n8n_workflow: nextWorkflow } : {}),
+    capacidades_acesso: input.capacidades_acesso
+      ? normalizeAiCapabilities({
+          ...normalizeAiCapabilities(beforeConfig.capacidades_acesso),
+          ...input.capacidades_acesso,
+        })
+      : normalizeAiCapabilities(beforeConfig.capacidades_acesso),
     fallback_departamento_id: nextFallbackId,
     fallback_departamento_nome: nextFallbackNome,
     total_interacoes: beforeConfig.total_interacoes,
@@ -1132,6 +1153,7 @@ function buildAiPrompts(params: {
   subject: string;
   conversationText: string;
   faqSnippets: Array<{ id: string; titulo: string; categoria: string; texto: string }>;
+  authorizedContextBlocks?: AiAuthorizedContextBlock[];
   systemPromptOverride?: string;
   availableAreas?: string[];
 }) {
@@ -1145,9 +1167,17 @@ function buildAiPrompts(params: {
           .join('\n\n')
       : '[Nenhum artigo FAQ publicado marcado como utilizável pela IA correspondeu directamente a este pedido.]';
 
+  const contextBlocks = params.authorizedContextBlocks || [];
+  const contextSection =
+    contextBlocks.length > 0
+      ? contextBlocks.map((b) => `[${b.title}]\n${b.content}`).join('\n\n')
+      : '';
+
   const strictKbRule = params.config.usar_apenas_faq_autorizada
-    ? 'REGRA CRÍTICA: Responda APENAS com factos presentes nos ARTIGOS FAQ fornecidos abaixo. Se a base de conhecimento não contiver informação suficiente para responder com segurança, defina "confianca" abaixo de 0.45 e "escalonar_humano": true.'
-    : 'Utilize os ARTIGOS FAQ como fonte prioritária. Se houver dúvida operacional, fiscal, de alteração de dados críticos ou falta de contexto, defina "escalonar_humano": true.';
+    ? contextBlocks.length > 0
+      ? 'REGRA CRÍTICA: Responda APENAS com factos presentes nos ARTIGOS FAQ e nos BLOCOS DE CONTEXTO AUTORIZADO fornecidos abaixo. Nunca exponha chaves, tokens, senhas ou detalhes internos de segurança. Se essas fontes não contiverem informação suficiente para responder com segurança, defina "confianca" abaixo de 0.45 e "escalonar_humano": true.'
+      : 'REGRA CRÍTICA: Responda APENAS com factos presentes nos ARTIGOS FAQ fornecidos abaixo. Se a base de conhecimento não contiver informação suficiente para responder com segurança, defina "confianca" abaixo de 0.45 e "escalonar_humano": true.'
+    : 'Utilize os ARTIGOS FAQ e os BLOCOS DE CONTEXTO AUTORIZADO como fontes prioritárias. Se houver dúvida operacional, fiscal, de alteração de dados críticos ou falta de contexto, defina "escalonar_humano": true.';
 
   const areasHint =
     params.availableAreas && params.availableAreas.length > 0
@@ -1167,11 +1197,15 @@ function buildAiPrompts(params: {
     .filter(Boolean)
     .join('\n\n');
 
-  const userPrompt = [
+  const promptSections = [
     `ASSUNTO DO PEDIDO: ${params.subject}`,
     `HISTÓRICO DA CONVERSA:\n${params.conversationText}`,
     `BASE DE CONHECIMENTO AUTORIZADA (FAQ PUBLICADA PARA IA):\n${kbBlock}`,
-  ].join('\n\n---\n\n');
+  ];
+  if (contextSection) {
+    promptSections.push(`CONTEXTO AUTORIZADO DO SISTEMA E DO PEDIDO:\n${contextSection}`);
+  }
+  const userPrompt = promptSections.join('\n\n---\n\n');
 
   return { systemInstruction, userPrompt };
 }
@@ -1487,6 +1521,7 @@ async function invokeAiModelStructured(params: {
   subject: string;
   conversationText: string;
   faqSnippets: Array<{ id: string; titulo: string; categoria: string; texto: string }>;
+  authorizedContextBlocks?: AiAuthorizedContextBlock[];
   modelOverride?: string;
   systemPromptOverride?: string;
 }): Promise<StructuredAiModelReply> {
@@ -1512,6 +1547,7 @@ async function invokeAiModelStructured(params: {
     subject: params.subject,
     conversationText: params.conversationText,
     faqSnippets: params.faqSnippets,
+    authorizedContextBlocks: params.authorizedContextBlocks,
     systemPromptOverride: params.systemPromptOverride,
     availableAreas: depts.map((d) => d.nome),
   });
@@ -1834,6 +1870,8 @@ export async function testSupportAiSandbox(
     assunto?: string;
     tenant_id?: string;
     role?: string;
+    solicitante_id?: string;
+    solicitante_email?: string;
   }
 ): Promise<SupportAiSandboxResult | null> {
   const found = await getSupportAiAgentById(agentId);
@@ -1841,13 +1879,32 @@ export async function testSupportAiSandbox(
 
   const { agent, config } = found;
   const startedAt = Date.now();
+  const resolvedTenantId = input.tenant_id || agent.tenant_id || 'global';
+  const resolvedRole = input.role || 'tenant_admin';
 
-  const kb = await retrieveRelevantFaqForAi({
-    queryText: `${input.assunto || ''} ${input.mensagem}`,
-    tenantId: input.tenant_id || agent.tenant_id || 'global',
-    requesterRole: input.role || 'tenant_admin',
-    limit: 5,
-  });
+  const [kb, ctxResult] = await Promise.all([
+    retrieveRelevantFaqForAi({
+      queryText: `${input.assunto || ''} ${input.mensagem}`,
+      tenantId: resolvedTenantId,
+      requesterRole: resolvedRole,
+      limit: 5,
+    }),
+    collectAiAuthorizedContext({
+      config,
+      queryText: input.mensagem,
+      subject: input.assunto || 'Consulta de teste',
+      tenantId: resolvedTenantId,
+      requesterId: input.solicitante_id,
+      requesterEmail: input.solicitante_email,
+      requesterRole: resolvedRole,
+      isLiveTicketRequest: Boolean(input.solicitante_id || input.solicitante_email),
+    }),
+  ]);
+
+  const capabilityLabelsMap = new Map<AiCapabilityKey, string>(
+    AI_CAPABILITIES_CATALOG.map((c) => [c.key, c.shortLabel])
+  );
+  const usedContextLabels = ctxResult.usedCapabilities.map((k) => capabilityLabelsMap.get(k) || k);
 
   // Evaluate keyword escalation rule immediately
   const combinedNorm = normalizeTextForSearch(`${input.assunto || ''} ${input.mensagem}`);
@@ -1866,6 +1923,7 @@ export async function testSupportAiSandbox(
       escalonar_humano: true,
       motivo_escalonamento: `Palavra-chave crítica detectada: "${matchedKw}"`,
       artigos_faq_usados: kb.references,
+      contexto_usado: usedContextLabels,
       latencia_ms: Date.now() - startedAt,
     };
   }
@@ -1883,16 +1941,16 @@ export async function testSupportAiSandbox(
         sandbox: true,
         assunto: input.assunto || 'Consulta de teste',
         mensagem: input.mensagem,
-        tenant_id: input.tenant_id || agent.tenant_id || 'global',
-        role: input.role || 'tenant_admin',
+        tenant_id: resolvedTenantId,
+        role: resolvedRole,
         artigos_faq: kb.snippets,
       },
       callbacks: {
         retrieveFaq: (q) =>
           retrieveRelevantFaqForAi({
             queryText: q,
-            tenantId: input.tenant_id || agent.tenant_id || 'global',
-            requesterRole: input.role || 'tenant_admin',
+            tenantId: resolvedTenantId,
+            requesterRole: resolvedRole,
             limit: 5,
           }),
         invokeAi: (opts) =>
@@ -1902,6 +1960,7 @@ export async function testSupportAiSandbox(
             subject: opts.subject,
             conversationText: opts.conversationText,
             faqSnippets: opts.faqSnippets,
+            authorizedContextBlocks: ctxResult.contextBlocks,
             modelOverride: opts.modelOverride,
             systemPromptOverride: opts.systemPromptOverride,
           }),
@@ -1925,10 +1984,11 @@ export async function testSupportAiSandbox(
           sandbox: true,
           agent_id: agent.id,
           agent_nome: agent.nome,
-          tenant_id: input.tenant_id || 'global',
+          tenant_id: resolvedTenantId,
           assunto: input.assunto || 'Consulta de teste',
           mensagem: input.mensagem,
           artigos_faq: kb.snippets,
+          contexto_autorizado: ctxResult.contextBlocks,
         },
       });
     } else {
@@ -1949,10 +2009,11 @@ export async function testSupportAiSandbox(
             sandbox: true,
             agent_id: agent.id,
             agent_nome: agent.nome,
-            tenant_id: input.tenant_id || 'global',
+            tenant_id: resolvedTenantId,
             assunto: input.assunto || 'Consulta de teste',
             mensagem: input.mensagem,
             artigos_faq: kb.snippets,
+            contexto_autorizado: ctxResult.contextBlocks,
           },
         });
       }
@@ -1964,6 +2025,7 @@ export async function testSupportAiSandbox(
         subject: input.assunto || 'Consulta de teste',
         conversationText: `[Utilizador]: ${input.mensagem}`,
         faqSnippets: kb.snippets,
+        authorizedContextBlocks: ctxResult.contextBlocks,
       });
       modeUsed = 'gemini_direct';
     }
@@ -1974,13 +2036,18 @@ export async function testSupportAiSandbox(
       subject: input.assunto || 'Consulta de teste',
       conversationText: `[Utilizador]: ${input.mensagem}`,
       faqSnippets: kb.snippets,
+      authorizedContextBlocks: ctxResult.contextBlocks,
     });
     modeUsed = 'gemini_direct';
   }
 
   const emptyReply = !String(aiReply.resposta || '').trim();
   const belowThreshold = aiReply.confianca < config.limiar_confianca;
-  const strictKbMissing = config.usar_apenas_faq_autorizada && kb.references.length === 0 && aiReply.confianca < 0.85;
+  const strictKbMissing =
+    config.usar_apenas_faq_autorizada &&
+    kb.references.length === 0 &&
+    ctxResult.contextBlocks.length === 0 &&
+    aiReply.confianca < 0.85;
   const shouldEscalate = aiReply.escalonar_humano || emptyReply || belowThreshold || strictKbMissing;
 
   let motivo = aiReply.motivo_escalonamento || '';
@@ -2002,6 +2069,7 @@ export async function testSupportAiSandbox(
     escalonar_humano: shouldEscalate,
     motivo_escalonamento: shouldEscalate ? motivo : undefined,
     artigos_faq_usados: kb.references,
+    contexto_usado: usedContextLabels,
     latencia_ms: Date.now() - startedAt,
     ...(workflowTraces ? { workflow_traces: workflowTraces } : {}),
   };
@@ -2070,6 +2138,8 @@ async function applyAiReplyOrEscalationToTicket(params: {
   actor: AuthenticatedUser;
   forceEscalateReason?: string;
   latestUserMessageText?: string;
+  hasAuthorizedContext?: boolean;
+  usedCapabilities?: AiCapabilityKey[];
 }): Promise<SupportAiTicketExecutionResult> {
   const db = getFirestoreInstance();
   const { ticket, agent, config, reply, faqReferences, modeUsed, actor } = params;
@@ -2078,7 +2148,10 @@ async function applyAiReplyOrEscalationToTicket(params: {
   const emptyReply = !String(reply.resposta || '').trim();
   const belowThreshold = reply.confianca < config.limiar_confianca;
   const strictKbMissing =
-    config.usar_apenas_faq_autorizada && faqReferences.length === 0 && reply.confianca < 0.85;
+    config.usar_apenas_faq_autorizada &&
+    faqReferences.length === 0 &&
+    !params.hasAuthorizedContext &&
+    reply.confianca < 0.85;
   const mustEscalate =
     Boolean(params.forceEscalateReason) || reply.escalonar_humano || emptyReply || belowThreshold || strictKbMissing;
 
@@ -2370,6 +2443,7 @@ async function applyAiReplyOrEscalationToTicket(params: {
       confianca: reply.confianca,
       modo: modeUsed,
       artigos_faq: faqReferences.map((r) => r.titulo),
+      capacidades_usadas: params.usedCapabilities || [],
     },
     created_at: nowIso,
   });
@@ -2499,13 +2573,27 @@ export async function runSupportAiForTicket(params: {
     return escalated;
   }
 
-  // 3) Retrieve Published AI-Usable Knowledge Base
-  const kb = await retrieveRelevantFaqForAi({
-    queryText: `${ticket.assunto} ${ticket.categoria} ${lastUserMsg}`,
-    tenantId: ticket.tenant_id,
-    requesterRole: ticket.solicitante_role,
-    limit: 5,
-  });
+  // 3) Retrieve Published AI-Usable Knowledge Base & Authorized Capabilities Context
+  const [kb, ctxResult] = await Promise.all([
+    retrieveRelevantFaqForAi({
+      queryText: `${ticket.assunto} ${ticket.categoria} ${lastUserMsg}`,
+      tenantId: ticket.tenant_id,
+      requesterRole: ticket.solicitante_role,
+      limit: 5,
+    }),
+    collectAiAuthorizedContext({
+      config,
+      queryText: lastUserMsg,
+      subject: ticket.assunto,
+      tenantId: ticket.tenant_id,
+      requesterId: ticket.solicitante_id,
+      requesterEmail: ticket.solicitante_email,
+      requesterName: ticket.solicitante_nome,
+      requesterRole: ticket.solicitante_role,
+      currentTicketId: ticket.id,
+      isLiveTicketRequest: true,
+    }),
+  ]);
 
   const conversationText = allMsgs
     .slice(-10)
@@ -2546,6 +2634,7 @@ export async function runSupportAiForTicket(params: {
             subject: opts.subject,
             conversationText: opts.conversationText,
             faqSnippets: opts.faqSnippets,
+            authorizedContextBlocks: ctxResult.contextBlocks,
             modelOverride: opts.modelOverride,
             systemPromptOverride: opts.systemPromptOverride,
           }),
@@ -2588,6 +2677,7 @@ export async function runSupportAiForTicket(params: {
             categoria: ticket.categoria,
             conversa: conversationText,
             artigos_faq: kb.snippets,
+            contexto_autorizado: ctxResult.contextBlocks,
           },
         });
       } else {
@@ -2615,6 +2705,7 @@ export async function runSupportAiForTicket(params: {
               categoria: ticket.categoria,
               conversa: conversationText,
               artigos_faq: kb.snippets,
+              contexto_autorizado: ctxResult.contextBlocks,
             },
           });
         }
@@ -2626,6 +2717,7 @@ export async function runSupportAiForTicket(params: {
           subject: ticket.assunto,
           conversationText,
           faqSnippets: kb.snippets,
+          authorizedContextBlocks: ctxResult.contextBlocks,
         });
         modeUsed = 'gemini_direct';
       }
@@ -2636,6 +2728,7 @@ export async function runSupportAiForTicket(params: {
         subject: ticket.assunto,
         conversationText,
         faqSnippets: kb.snippets,
+        authorizedContextBlocks: ctxResult.contextBlocks,
       });
       modeUsed = 'gemini_direct';
     }
@@ -2654,6 +2747,8 @@ export async function runSupportAiForTicket(params: {
       actor: params.actor,
       forceEscalateReason: errReason,
       latestUserMessageText: lastUserMsg,
+      hasAuthorizedContext: ctxResult.contextBlocks.length > 0,
+      usedCapabilities: ctxResult.usedCapabilities,
     });
     await saveIdempotentResult(`sup_ai_ticket_${params.ticketId}`, params.idempotencyKey, escalatedOnErr);
     return escalatedOnErr;
@@ -2668,6 +2763,8 @@ export async function runSupportAiForTicket(params: {
     modeUsed,
     actor: params.actor,
     latestUserMessageText: lastUserMsg,
+    hasAuthorizedContext: ctxResult.contextBlocks.length > 0,
+    usedCapabilities: ctxResult.usedCapabilities,
   });
 
   await saveIdempotentResult(`sup_ai_ticket_${params.ticketId}`, params.idempotencyKey, executionResult);

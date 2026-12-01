@@ -21,6 +21,7 @@ export interface CreateCheckoutSessionParams {
   planId: string;
   schoolId?: string;
   stripePriceId?: string;
+  currency?: string;
   mode?: "subscription" | "payment";
   successUrl?: string;
   cancelUrl?: string;
@@ -32,10 +33,32 @@ export interface CreateCheckoutSessionParams {
   */
 export async function redirectToStripeCheckout(params: CreateCheckoutSessionParams): Promise<{ success: boolean; error?: string }> {
   try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (typeof document !== "undefined") {
+      try {
+        const { auth } = await import("./firebase");
+        if (auth.currentUser) {
+          const token = await auth.currentUser.getIdToken();
+          if (token) headers["Authorization"] = `Bearer ${token}`;
+        }
+      } catch {
+        // ignore if auth unavailable
+      }
+    }
+
+    const bodyPayload: Record<string, any> = {
+      planId: params.planId,
+      mode: params.mode || "subscription",
+    };
+    if (params.currency) bodyPayload.currency = params.currency.toLowerCase();
+    if (params.successUrl) bodyPayload.successUrl = params.successUrl;
+    if (params.cancelUrl) bodyPayload.cancelUrl = params.cancelUrl;
+
     const response = await fetch("/api/stripe/create-checkout-session", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
+      credentials: "include",
+      headers,
+      body: JSON.stringify(bodyPayload),
     });
 
     const data = await response.json();

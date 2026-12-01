@@ -37,6 +37,7 @@ import { lazyWithRetry } from '../lib/lazyWithRetry';
 import { ModuleSkeleton } from './Skeletons';
 import { ModuleErrorBoundary } from './ErrorBoundary';
 import { DEFAULT_INTERVALOS } from '../config/permissionsDefaults';
+import { SUPPORTED_CURRENCIES, useSystemCurrency } from '../lib/currency';
 
 export { DEFAULT_INTERVALOS };
 
@@ -81,6 +82,7 @@ export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
   existingClasses = [],
   onFormulariosUpdated
 }) => {
+  const systemCurrency = useSystemCurrency();
   const [activeSection, setActiveSection] = useState<string>('geral');
   const [searchQuery, setSearchQuery] = useState('');
   const [formData, setFormData] = useState<TenantConfig>(() => ({
@@ -276,7 +278,7 @@ export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
     } else if (activeSection === 'financeiro') {
       setFormData(prev => ({
         ...prev,
-        moeda_padrao: 'MZN',
+        moeda_padrao: systemCurrency,
         taxa_propina_base: 3500,
         taxa_multa_atraso: 10,
         financeiro_taxa_juros_diario: 0.1,
@@ -1064,14 +1066,15 @@ export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
                     Moeda Padrão de Cobrança
                   </label>
                   <select
-                    value={formData.moeda_padrao || 'MZN'}
+                    value={formData.moeda_padrao || systemCurrency}
                     onChange={(e) => setFormData({ ...formData, moeda_padrao: e.target.value })}
                     className="w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 text-sm font-bold"
                   >
-                    <option value="MZN">Metical de Moçambique (MZN)</option>
-                    <option value="USD">Dólar Americano (USD)</option>
-                    <option value="EUR">Euro (EUR)</option>
-                    <option value="ZAR">Rand Sul-Africano (ZAR)</option>
+                    {SUPPORTED_CURRENCIES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.name} ({c.code})
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1092,7 +1095,7 @@ export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
 
                 <div>
                   <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1">
-                    Mensalidade Escolar Base ({formData.moeda_padrao || 'MZN'})
+                    Mensalidade Escolar Base ({formData.moeda_padrao || systemCurrency})
                   </label>
                   <input
                     type="number"
@@ -1217,7 +1220,7 @@ export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
 
                 <div>
                   <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1">
-                    Multa Diária por Atraso ({formData.moeda_padrao || 'MZN'})
+                    Multa Diária por Atraso ({formData.moeda_padrao || systemCurrency})
                   </label>
                   <input
                     type="number"

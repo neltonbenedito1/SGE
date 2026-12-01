@@ -126,8 +126,17 @@ export const SynopsisSchema = z.object({
 export const StripeCheckoutSessionSchema = z.object({
   planId: z.enum(['plano-basico', 'plano-pro', 'plano-enterprise', 'plano-plus']),
   mode: z.enum(['subscription', 'payment']).default('subscription'),
+  currency: z.string().min(3).max(3).toLowerCase().optional(),
   successUrl: z.string().url().max(1024).optional(),
   cancelUrl: z.string().url().max(1024).optional(),
+}).strict();
+
+export const TenantRenewalRequestSchema = z.object({
+  planId: z.string().min(1).max(128).optional(),
+  months: z.number().int().min(1).max(24).default(1),
+  metodo_pagamento: z.enum(['transferencia', 'mpesa', 'stripe', 'deposito', 'numerario']).default('transferencia'),
+  referencia: z.string().max(160).optional(),
+  observacoes: z.string().max(500).optional(),
 }).strict();
 
 export const StripePortalSessionSchema = z.object({
@@ -624,6 +633,17 @@ export const N8nWorkflowDefinitionSchema = z.object({
   updated_by: z.string().max(160).optional(),
 });
 
+export const SupportAiCapabilitiesSchema = z.object({
+  usar_codigo_sistema: z.boolean().default(true),
+  acessar_logs_sistema: z.boolean().default(false),
+  acessar_dados_solicitante: z.boolean().default(true),
+  verificar_conta_usuario: z.boolean().default(true),
+  consultar_historico_solicitacoes: z.boolean().default(true),
+  consultar_faturacao_instituicao: z.boolean().default(false),
+  consultar_estrutura_academica: z.boolean().default(false),
+  consultar_permissoes_modulos: z.boolean().default(true),
+}).strict();
+
 export const SupportAiAgentCreateSchema = z.object({
   tenant_id: z.string().min(1).max(128).default('global'),
   nome: z.string().min(2, 'O nome do agente IA deve ter pelo menos 2 caracteres.').max(140).trim(),
@@ -645,6 +665,7 @@ export const SupportAiAgentCreateSchema = z.object({
   palavras_chave_escalonamento: z.array(z.string().min(1).max(80).trim()).max(40).default(['humano', 'urgente', 'reclamação', 'falar com atendente']),
   n8n_webhook_url: z.string().max(512).trim().optional().default(''),
   n8n_workflow: N8nWorkflowDefinitionSchema.optional(),
+  capacidades_acesso: SupportAiCapabilitiesSchema.optional(),
   fallback_departamento_id: z.string().max(128).optional().default(''),
   idempotencyKey: z.string().max(180).optional(),
 }).strict();
@@ -670,6 +691,7 @@ export const SupportAiAgentUpdateSchema = z.object({
   palavras_chave_escalonamento: z.array(z.string().min(1).max(80).trim()).max(40).optional(),
   n8n_webhook_url: z.string().max(512).trim().optional(),
   n8n_workflow: N8nWorkflowDefinitionSchema.optional(),
+  capacidades_acesso: SupportAiCapabilitiesSchema.partial().optional(),
   fallback_departamento_id: z.string().max(128).optional(),
 }).strict();
 
@@ -745,6 +767,8 @@ export const SupportAiSandboxTestSchema = z.object({
   assunto: z.string().max(180).trim().optional().default('Consulta de teste'),
   tenant_id: z.string().min(1).max(128).optional().default('global'),
   role: z.string().min(1).max(60).optional().default('tenant_admin'),
+  solicitante_id: z.string().max(128).optional(),
+  solicitante_email: z.string().email().max(160).optional(),
 }).strict();
 
 export const SupportAiTicketRespondSchema = z.object({

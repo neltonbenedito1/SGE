@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Check, Zap, ShieldCheck, CreditCard, ExternalLink, RefreshCw, AlertCircle, Sparkles } from "lucide-react";
 import { redirectToStripeCheckout, openStripeCustomerPortal } from "../lib/stripe-client";
+import { formatSystemCurrency, useSystemCurrency } from "../lib/currency";
 
 export interface PlanItem {
   id: string;
@@ -38,6 +39,7 @@ export function StripePricingCards({
   schoolId,
   onNotification
 }: StripePricingCardsProps) {
+  const systemCurrency = useSystemCurrency();
   const [loadingPlanId, setLoadingPlanId] = useState<string | null>(null);
   const [isOpeningPortal, setIsOpeningPortal] = useState(false);
 
@@ -103,6 +105,7 @@ export function StripePricingCards({
         planId: plan.id,
         schoolId,
         stripePriceId: plan.stripePriceId,
+        currency: (plan.moeda || systemCurrency).toLowerCase(),
         mode: "subscription",
       });
 
@@ -218,10 +221,12 @@ export function StripePricingCards({
 
                 <div className="my-6">
                   <div className="flex items-baseline gap-1">
-                    <span className="text-3xl font-extrabold tracking-tight">R$ {plan.valor}</span>
+                    <span className="text-3xl font-extrabold tracking-tight tabular-nums">
+                      {formatSystemCurrency(plan.valor, plan.moeda || systemCurrency)}
+                    </span>
                     <span className={`text-xs ${plan.recomendado ? "text-slate-400" : "text-slate-500"}`}>/mês</span>
                   </div>
-                  <span className="text-[10px] text-slate-400 block mt-0.5">Cobrança recorrente mensal via Stripe</span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">Cobrança recorrente mensal via Stripe ({plan.moeda || systemCurrency})</span>
                 </div>
 
                 <div className="space-y-2.5 mb-6 pt-4 border-t border-slate-200/20">

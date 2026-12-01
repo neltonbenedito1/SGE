@@ -35,6 +35,11 @@ import {
   uploadSupportAttachment,
 } from '../services/supportTicketService';
 import { isSandboxTenantOwnedByContext } from '../services/supportSandboxService';
+import {
+  assertTenantSubscriptionNotExpired,
+  getTenantSubscriptionState,
+  TenantSubscriptionExpiredError,
+} from '../services/subscriptionGuard';
 import type { SupportTicketPriority, SupportTicketStatus } from '../../src/types';
 
 async function resolveEffectivePortalUser(req: Request): Promise<AuthenticatedUser> {
@@ -102,6 +107,14 @@ function handleTicketError(err: any, res: Response, fallbackMsg: string) {
     return res.status(403).json({
       code: 'forbidden_status_transition',
       error: 'Transição de estado não autorizada para este perfil.',
+    });
+  }
+  if (err instanceof TenantSubscriptionExpiredError || msg === 'TENANT_SUBSCRIPTION_EXPIRED') {
+    return res.status(403).json({
+      code: 'subscription_expired',
+      error:
+        err?.message ||
+        'Função indisponível: A data de renovação desta instituição expirou. A funcionalidade de solicitação de assistência encontra-se bloqueada.',
     });
   }
   return res.status(400).json({ error: msg || fallbackMsg });
@@ -318,8 +331,15 @@ export function registerSupportTicketRoutes(app: Express): void {
     async (req: Request, res: Response): Promise<any> => {
       try {
         const effectiveUser = await resolveEffectivePortalUser(req);
-        const data = await getSupportPortalMeta(effectiveUser.tenant_id);
-        return res.json(data);
+        const [data, subState] = await Promise.all([
+          getSupportPortalMeta(effectiveUser.tenant_id),
+          getTenantSubscriptionState(effectiveUser.tenant_id),
+        ]);
+        return res.json({
+          ...data,
+          subscriptionExpired: subState.expired,
+          subscriptionExpiryDate: subState.expiryDate,
+        });
       } catch (err: any) {
         if (err?.message === 'SANDBOX_FORBIDDEN') {
           return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
@@ -335,6 +355,15 @@ export function registerSupportTicketRoutes(app: Express): void {
     async (req: Request, res: Response): Promise<any> => {
       try {
         const effectiveUser = await resolveEffectivePortalUser(req);
+        const subState = await getTenantSubscriptionState(effectiveUser.tenant_id);
+        if (subState.expired) {
+          return res.status(403).json({
+            code: 'subscription_expired',
+            subscriptionExpired: true,
+            subscriptionExpiryDate: subState.expiryDate,
+            error: 'Função indisponível: A conta desta instituição expirou. A funcionalidade de solicitação de assistência encontra-se bloqueada.',
+          });
+        }
         const data = await listPortalTicketsForUser(effectiveUser, {
           estado: (req.query.estado as SupportTicketStatus | 'todos') || 'todos',
           scope: req.query.scope === 'tenant' ? 'tenant' : 'own',
@@ -342,7 +371,7 @@ export function registerSupportTicketRoutes(app: Express): void {
           page: Number(req.query.page || 1),
           pageSize: Number(req.query.pageSize || 15),
         });
-        return res.json(data);
+        return res.json({ ...data, subscriptionExpired: false });
       } catch (err: any) {
         if (err?.message === 'SANDBOX_FORBIDDEN') {
           return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
@@ -367,6 +396,7 @@ export function registerSupportTicketRoutes(app: Express): void {
       }
       try {
         const effectiveUser = await resolveEffectivePortalUser(req);
+        await assertTenantSubscriptionNotExpired(effectiveUser.tenant_id);
         const headerIdem =
           typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : undefined;
         const created = await createSupportTicket(
@@ -395,6 +425,7 @@ export function registerSupportTicketRoutes(app: Express): void {
     async (req: Request, res: Response): Promise<any> => {
       try {
         const effectiveUser = await resolveEffectivePortalUser(req);
+        await assertTenantSubscriptionNotExpired(effectiveUser.tenant_id);
         // Note: explicitly pass supportContext = null so portal view NEVER leaks internal notes
         const detail = await getSupportTicketDetail({
           ticketId: req.params.id,
@@ -429,6 +460,7 @@ export function registerSupportTicketRoutes(app: Express): void {
       }
       try {
         const effectiveUser = await resolveEffectivePortalUser(req);
+        await assertTenantSubscriptionNotExpired(effectiveUser.tenant_id);
         const headerIdem =
           typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : undefined;
         const result = await addSupportTicketMessage({
@@ -462,6 +494,7 @@ export function registerSupportTicketRoutes(app: Express): void {
     async (req: Request, res: Response): Promise<any> => {
       try {
         const effectiveUser = await resolveEffectivePortalUser(req);
+        await assertTenantSubscriptionNotExpired(effectiveUser.tenant_id);
         const motivo = typeof req.body?.motivo === 'string' ? req.body.motivo.trim().slice(0, 500) : '';
         const ticket = await updateSupportTicketStatus({
           ticketId: req.params.id,
@@ -499,6 +532,7 @@ export function registerSupportTicketRoutes(app: Express): void {
       }
       try {
         const effectiveUser = await resolveEffectivePortalUser(req);
+        await assertTenantSubscriptionNotExpired(effectiveUser.tenant_id);
         const result = await submitSupportTicketRating({
           ticketId: req.params.id,
           nota: parsed.data.nota,
@@ -537,13 +571,14 @@ export function registerSupportTicketRoutes(app: Express): void {
       }
       try {
         const effectiveUser = await resolveEffectivePortalUser(req);
+        await assertTenantSubscriptionNotExpired(effectiveUser.tenant_id);
         const attachment = await uploadSupportAttachment(parsed.data, effectiveUser);
         return res.status(201).json({ attachment });
       } catch (err: any) {
         if (err?.message === 'SANDBOX_FORBIDDEN') {
           return res.status(403).json({ error: 'Acesso negado ao ambiente de teste.' });
         }
-        return res.status(400).json({ error: err.message || 'Falha ao carregar anexo.' });
+        return handleTicketError(err, res, 'Falha ao carregar anexo.');
       }
     }
   );

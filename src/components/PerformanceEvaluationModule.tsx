@@ -6,7 +6,8 @@ import {
   BarChart2, PieChart as PieChartIcon, Eye, Trophy, Medal, BookOpenCheck
 } from 'lucide-react';
 import { db } from '../lib/firebase';
-import { collection, addDoc, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { addDoc } from '../lib/guardedFirestore';
 import { PlanoAula } from '../types';
 
 interface School {

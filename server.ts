@@ -80,6 +80,7 @@ import {
   StripePortalSessionSchema,
   StripeCancelSubscriptionSchema,
   StripeRefundSchema,
+  TenantRenewalRequestSchema,
   QrAttendanceValidateSchema,
   CustomClaimsMigrationSchema,
   QrAttendanceGenerateSchema,
@@ -2538,9 +2539,11 @@ app.post("/api/stripe/create-checkout-session", requireAuth, forbidAssistantRole
       return res.status(400).json({ error: parseResult.error.issues[0]?.message });
     }
 
-    const { planId, mode, successUrl, cancelUrl } = parseResult.data;
+    const { planId, mode, currency, successUrl, cancelUrl } = parseResult.data;
     const caller = req.user!;
     const plan = PLAN_PRICING[planId] || PLAN_PRICING["plano-basico"];
+    const { getPlatformCurrencyServer } = await import("./server/services/subscriptionGuard");
+    const resolvedCurrency = await getPlatformCurrencyServer(currency);
 
     const stripe = getStripe();
     const origin = req.headers.origin || process.env.APP_URL || "http://localhost:3000";
@@ -2552,7 +2555,7 @@ app.post("/api/stripe/create-checkout-session", requireAuth, forbidAssistantRole
         line_items: [
           {
             price_data: {
-              currency: "usd",
+              currency: resolvedCurrency,
               product_data: {
                 name: `SysEdu - ${plan.name}`,
                 description: `Assinatura de gestão escolar para Tenant: ${caller.tenant_id}`,
@@ -2569,6 +2572,7 @@ app.post("/api/stripe/create-checkout-session", requireAuth, forbidAssistantRole
           userEmail: caller.email,
           schoolId: caller.tenant_id,
           planId,
+          currency: resolvedCurrency.toUpperCase(),
         },
         success_url: successUrl || `${origin}/?stripe_checkout=success&session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: cancelUrl || `${origin}/?stripe_checkout=cancelled`,
@@ -2684,6 +2688,116 @@ app.post("/api/stripe/refund", requireAuth, requireRole(["super_admin"]), async 
     return res.status(500).json({ error: error.message });
   }
 });
+
+// 10.1 Institution Renewal Request (allowed even when subscription is expired, restricted to institution admin)
+app.post(
+  "/api/tenants/renewal-request",
+  requireAuth,
+  requireRole(["super_admin", "admin", "administrador", "tenant_admin"]),
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const parseResult = TenantRenewalRequestSchema.safeParse(req.body || {});
+      if (!parseResult.success) {
+        return res.status(400).json({ error: parseResult.error.issues[0]?.message || "Dados de renovação inválidos." });
+      }
+
+      const caller = req.user!;
+      const db = getFirestoreInstance();
+      const tenantId = caller.tenant_id;
+
+      if (!tenantId || tenantId === "global" || tenantId === "super-admin" || tenantId === "default") {
+        return res.status(400).json({ error: "Identificador de instituição inválido para renovação." });
+      }
+
+      const tenantSnap = await db.collection("tenants").doc(tenantId).get();
+      if (!tenantSnap.exists) {
+        return res.status(404).json({ error: "Instituição não encontrada." });
+      }
+      const tenantData = tenantSnap.data() || {};
+      const resolvedPlanId = parseResult.data.planId || tenantData.plano_id || "plano-basico";
+
+      let planName = resolvedPlanId;
+      let planMonthlyPrice = 0;
+      const planSnap = await db.collection("planos").doc(resolvedPlanId).get();
+      if (planSnap.exists) {
+        const pd = planSnap.data() || {};
+        planName = pd.nome || resolvedPlanId;
+        planMonthlyPrice = Number(pd.preco) || 0;
+      } else {
+        const fallbackPlan = PLAN_PRICING[resolvedPlanId];
+        if (fallbackPlan) {
+          planName = fallbackPlan.name;
+          planMonthlyPrice = Math.round(fallbackPlan.amount / 100);
+        }
+      }
+
+      const { getPlatformCurrencyServer } = await import("./server/services/subscriptionGuard");
+      const platformCurrency = (await getPlatformCurrencyServer()).toUpperCase();
+      const months = parseResult.data.months || 1;
+      const totalAmount = Number((planMonthlyPrice * months).toFixed(2));
+      const nowIso = new Date().toISOString();
+      const todayDate = nowIso.split("T")[0];
+
+      const paymentRef = await db.collection("pagamentos").add({
+        tenant_id: tenantId,
+        tenant_nome: tenantData.nome || tenantId,
+        plano_id: resolvedPlanId,
+        plano_nome: planName,
+        valor: totalAmount,
+        moeda: platformCurrency,
+        meses: months,
+        status: "Pendente",
+        metodo_pagamento: parseResult.data.metodo_pagamento,
+        referencia: parseResult.data.referencia || `REN-${Date.now().toString().slice(-6)}`,
+        observacoes: parseResult.data.observacoes || `Pedido de renovação submetido por ${caller.email}`,
+        data_vencimento: todayDate,
+        solicitado_por: caller.email,
+        solicitado_por_uid: caller.uid,
+        origem: "renewal_request",
+        created_at: nowIso,
+      });
+
+      await db.collection("notificacoes").add({
+        tenant_id: tenantId,
+        destinatario_role: "super_admin",
+        titulo: `Pedido de Renovação: ${tenantData.nome || tenantId}`,
+        mensagem: `O administrador ${caller.email} solicitou a renovação do plano ${planName} (${months} ${months === 1 ? "mês" : "meses"}, ${totalAmount} ${platformCurrency}).`,
+        tipo: "alerta",
+        lida: false,
+        created_at: nowIso,
+      });
+
+      await recordAuditLog({
+        actor_id: caller.uid,
+        actor_email: caller.email,
+        actor_role: caller.role,
+        action: "payment",
+        entity: "TenantRenewalRequest",
+        entity_id: paymentRef.id,
+        tenant_id: tenantId,
+        metadata: {
+          planId: resolvedPlanId,
+          months,
+          amount: totalAmount,
+          currency: platformCurrency,
+          metodo_pagamento: parseResult.data.metodo_pagamento,
+        },
+      });
+
+      return res.status(201).json({
+        success: true,
+        paymentId: paymentRef.id,
+        amount: totalAmount,
+        currency: platformCurrency,
+        planName,
+        message: "Pedido de renovação registado com sucesso e encaminhado ao Administrador Geral.",
+      });
+    } catch (error: any) {
+      console.error("[Tenant Renewal Request Error]:", error);
+      return res.status(500).json({ error: error.message || "Erro ao registar pedido de renovação." });
+    }
+  }
+);
 
 // ============================================================================
 // 11. SIGNED ATTENDANCE QR CODES & DIGITAL BADGES

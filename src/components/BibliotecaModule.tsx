@@ -28,7 +28,8 @@ import {
   X,
 } from 'lucide-react';
 import { Livro, Edicao, PermissaoBiblioteca, HistoricoLeitura, Avaliacao, Escola } from '../types';
-import { collection, doc, setDoc, getDocs, addDoc, deleteDoc, query, where, orderBy, limit, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
+import { collection, doc, getDocs, query, where, orderBy, limit, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
+import { setDoc, addDoc, deleteDoc } from '../lib/guardedFirestore';
 import { db } from '../lib/firebase';
 import { InternalPdfViewer } from './InternalPdfViewer';
 import { compressImageFile } from '../lib/imageCompression';

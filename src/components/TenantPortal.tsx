@@ -12,20 +12,26 @@ import { VirtualList } from './VirtualList';
 import { 
   collection, 
   getDocs, 
-  addDoc, 
-  updateDoc, 
   doc, 
-  deleteDoc, 
   query, 
   where,
   limit,
   getDoc,
-  setDoc,
-  onSnapshot,
-  writeBatch
+  onSnapshot
 } from 'firebase/firestore';
+import {
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  setDoc,
+  writeBatch
+} from '../lib/guardedFirestore';
 import { db, registerUserInFirebaseAuth } from '../lib/firebase';
 import { commitBatchOperations, BatchMutationOp } from '../lib/firestoreScalable';
+import { isTenantSubscriptionExpired, isInstitutionAdminRole, getSubscriptionExpiryDateString } from '../lib/subscriptionUtils';
+import { formatSystemCurrency, useSystemCurrency } from '../lib/currency';
+import { setExpiredWriteLock, clearExpiredWriteLock, EXPIRED_FUNCTION_UNAVAILABLE_MESSAGE } from '../lib/expiredLock';
+import { TenantRenewalModal } from './TenantRenewalModal';
 import { applyAnalyticsDelta, recomputeAndPersistTenantAnalytics } from '../lib/tenantAnalyticsAggregates';
 import {
   getOrFetchCached,
@@ -469,6 +475,8 @@ export default function TenantPortal({
   sandboxInstitutionType,
 }: TenantPortalProps) {
   const { t } = useLanguage();
+  const systemCurrency = useSystemCurrency();
+  const [isRenewalModalOpen, setIsRenewalModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<string>(() =>
     sandboxMode ? 'dashboard' : normalizeTenantTab(getLastModule())
   );
@@ -988,6 +996,28 @@ export default function TenantPortal({
       escola_id: ''
     } as User;
   }, [tenantUsers, currentUserEmail, rawTeachers, rawStudents, currentUserRole]);
+
+  const isSubscriptionExpired = useMemo(
+    () => !sandboxMode && isTenantSubscriptionExpired(tenant),
+    [sandboxMode, tenant]
+  );
+  const isInstitutionAdmin = useMemo(
+    () => isInstitutionAdminRole(loggedInUser?.tipo || currentUserRole),
+    [loggedInUser?.tipo, currentUserRole]
+  );
+  const expiredDateString = useMemo(
+    () => getSubscriptionExpiryDateString(tenant),
+    [tenant]
+  );
+
+  useEffect(() => {
+    setExpiredWriteLock(isSubscriptionExpired, currentTenantId, (msg) => {
+      showSystemNotification(msg || EXPIRED_FUNCTION_UNAVAILABLE_MESSAGE, 'erro');
+    });
+    return () => {
+      clearExpiredWriteLock();
+    };
+  }, [isSubscriptionExpired, currentTenantId, showSystemNotification]);
 
   // Enable performance-optimized debounced scroll tracking on main content wrapper
   useDebouncedScroll(loggedInUser?.id || null, 'main_content_area');
@@ -4895,6 +4925,10 @@ export default function TenantPortal({
         setPlan(SANDBOX_UNIVERSAL_PLAN);
       } else if (tData) {
         setTenant(tData);
+        const loadedExpired = !sandboxMode && isTenantSubscriptionExpired(tData);
+        setExpiredWriteLock(loadedExpired, currentTenantId, (msg) => {
+          showSystemNotification(msg || EXPIRED_FUNCTION_UNAVAILABLE_MESSAGE, 'erro');
+        });
 
         // Auto trigger default language if set and different from current systemLang
         if (tData.idioma_padrao && tData.idioma_padrao !== systemLang && onChangeLanguage) {
@@ -5120,7 +5154,7 @@ export default function TenantPortal({
           ano_letivo_atual: `${new Date().getFullYear()}`,
           escala_avaliacao: '0-20',
           notificacoes_email: true,
-          moeda_padrao: 'MZN',
+          moeda_padrao: systemCurrency,
           pautas_num_avaliacoes: 2,
           pautas_tipo_periodo: 'Trimestral',
           pautas_metodo_calculo: 'Aritmética',
@@ -5167,28 +5201,33 @@ export default function TenantPortal({
       faturasSnap.forEach(d => faturasList.push({ ...d.data() as FaturaEstudante, id: d.id }));
       setStudentFaturas(dedupeById(faturasList));
 
-      await checkIncompleteStudentsAndNotify(estList);
+      const loadedExpiredNow = !sandboxMode && isTenantSubscriptionExpired(tData);
+      if (!loadedExpiredNow) {
+        await checkIncompleteStudentsAndNotify(estList);
+      }
 
       const assList: any[] = [];
       assSnap.forEach(d => assList.push({ ...d.data(), id: d.id }));
       setAssiduidadeLogs(dedupeById(assList));
 
       // Sincroniza agregado pré-calculado para Análise Administrativa em segundo plano
-      recomputeAndPersistTenantAnalytics({
-        tenantId: currentTenantId,
-        schools: escList,
-        teachers: docList,
-        students: estList,
-        turmas: turList,
-        classes: clsList,
-        salas: salasList,
-        cursos: cursosList,
-        cadeiras: cadeirasList,
-        pautas: pauList,
-        assiduidadeLogs: assList,
-        atividades: ativList,
-        planoAulas: [],
-      }).catch(() => {});
+      if (!loadedExpiredNow) {
+        recomputeAndPersistTenantAnalytics({
+          tenantId: currentTenantId,
+          schools: escList,
+          teachers: docList,
+          students: estList,
+          turmas: turList,
+          classes: clsList,
+          salas: salasList,
+          cursos: cursosList,
+          cadeiras: cadeirasList,
+          pautas: pauList,
+          assiduidadeLogs: assList,
+          atividades: ativList,
+          planoAulas: [],
+        }).catch(() => {});
+      }
 
     } catch (err) {
       console.error("Error loading tenant database:", err);
@@ -5937,6 +5976,12 @@ export default function TenantPortal({
 
   function hasPermission(moduleKey: string, featureKey?: 'visualizar' | 'criar' | 'editar' | 'excluir' | 'aprovar' | 'exportar'): boolean {
     if (sandboxMode) return true;
+    if (
+      isSubscriptionExpired &&
+      (featureKey === 'criar' || featureKey === 'editar' || featureKey === 'excluir' || featureKey === 'aprovar')
+    ) {
+      return false;
+    }
     let normalizedKey = moduleKey;
     if (moduleKey === 'classes') normalizedKey = 'classes_escolares';
     if (moduleKey === 'utilizadores' || moduleKey === 'usuarios') normalizedKey = 'usuarios';
@@ -6738,13 +6783,14 @@ export default function TenantPortal({
         const newPayment = {
           tenant_id: currentTenantId,
           valor: totalValue,
+          moeda: systemCurrency,
           data_vencimento: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
           data_pagamento: new Date().toISOString().split('T')[0],
           status: 'pago',
           metodo: 'cartao_credito'
         };
         await addDoc(collection(db, 'pagamentos'), newPayment);
-        costText = `Fatura gerada no valor de ${totalValue} USD (Plano: ${selectedPlan?.nome} + ${additionalSlots} slots extras).`;
+        costText = `Fatura gerada no valor de ${formatSystemCurrency(totalValue, systemCurrency)} (Plano: ${selectedPlan?.nome} + ${additionalSlots} slots extras).`;
       }
 
       // 3. Send system notification to the Tenant and log it
@@ -8916,9 +8962,17 @@ export default function TenantPortal({
 
   const renderMenuItem = (tab: string, label: string, icon: React.ReactNode) => {
     const isActive = activeTab === tab;
+    const isLockedSupport = tab === 'support_portal' && isSubscriptionExpired;
     return (
       <button
         onClick={() => {
+          if (isLockedSupport) {
+            showSystemNotification(
+              'Função indisponível: A solicitação de assistência está bloqueada porque a conta da instituição expirou.',
+              'erro'
+            );
+            return;
+          }
           guardAction(() => {
             setActiveTab(tab);
             setIsFormDirty(false); // Reset dirty state on successful navigation
@@ -8926,21 +8980,26 @@ export default function TenantPortal({
           });
         }}
         className={`w-full py-2.5 px-3.5 rounded-xl text-sm font-semibold flex items-center transition-all duration-200 group relative
-          ${isActive 
-            ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/15' 
-            : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
+          ${isLockedSupport
+            ? 'text-slate-500/80 hover:bg-rose-950/30 hover:text-rose-300'
+            : isActive
+              ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/15'
+              : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
           }
           ${isExpanded ? 'gap-3' : 'justify-center'}
         `}
-        title={!isExpanded ? label : undefined}
+        title={!isExpanded ? (isLockedSupport ? `${label} (Bloqueado)` : label) : undefined}
       >
-        <div className={`shrink-0 transition-transform duration-200 ${!isActive && 'group-hover:scale-110'}`}>
+        <div className={`shrink-0 transition-transform duration-200 ${!isActive && !isLockedSupport && 'group-hover:scale-110'}`}>
           {icon}
         </div>
         {isExpanded && (
-          <span className="truncate animate-in fade-in slide-in-from-left-2 duration-300 font-sans">
+          <span className="truncate animate-in fade-in slide-in-from-left-2 duration-300 font-sans flex-1 text-left">
             {label}
           </span>
+        )}
+        {isExpanded && isLockedSupport && (
+          <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0" />
         )}
         
         {/* Active side indicator */}
@@ -9415,11 +9474,45 @@ export default function TenantPortal({
                   )}
                 </div>
 
-                <span className="bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 text-xs font-bold py-1.5 px-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800/80 flex items-center gap-1 shrink-0 select-none">
-                  ● Ativo
-                </span>
+                {isSubscriptionExpired ? (
+                  <span className="bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-bold py-1.5 px-3.5 rounded-lg border border-rose-200 dark:border-rose-800/80 flex items-center gap-1.5 shrink-0 select-none">
+                    <Lock className="w-3.5 h-3.5" /> Expirada (Somente Leitura)
+                  </span>
+                ) : (
+                  <span className="bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 text-xs font-bold py-1.5 px-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800/80 flex items-center gap-1 shrink-0 select-none">
+                    ● Ativo
+                  </span>
+                )}
               </div>
             </div>
+
+            {isSubscriptionExpired && (
+              <div className="bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/70 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
+                    <ShieldAlert className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-black text-rose-900 dark:text-rose-200">
+                      Conta da instituição expirada {expiredDateString ? `(${expiredDateString})` : ''}
+                    </h3>
+                    <p className="text-xs text-rose-800/90 dark:text-rose-300 leading-relaxed">
+                      Todos os privilégios de gravação, edição, eliminação de dados e solicitação de assistência encontram-se bloqueados para todos os utilizadores, escolas, institutos e faculdades vinculadas.
+                    </p>
+                  </div>
+                </div>
+                {isInstitutionAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setIsRenewalModalOpen(true)}
+                    className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-md transition shrink-0 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <DollarSign className="w-4 h-4" />
+                    Renovar Conta
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* TAB: DASHBOARD */}
             {activeTab === 'dashboard' && isEstudante && (
@@ -11815,28 +11908,28 @@ export default function TenantPortal({
                         <div className="bg-slate-50 dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800">
                           <p className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">Total Facturado</p>
                           <p className="text-2xl font-black text-slate-900 dark:text-white mt-1">
-                            {studentFaturas.reduce((acc, f) => acc + f.valor, 0).toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}
+                            {formatSystemCurrency(studentFaturas.reduce((acc, f) => acc + f.valor, 0), config?.moeda_padrao || systemCurrency)}
                           </p>
                           <p className="text-xs text-slate-500 mt-0.5">{studentFaturas.length} facturas emitidas</p>
                         </div>
                         <div className="bg-emerald-50 dark:bg-emerald-950/20 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/30">
                           <p className="text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400 font-bold">Valor Recebido</p>
                           <p className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
-                            {studentFaturas.filter(f => f.status === 'Pago').reduce((acc, f) => acc + f.valor, 0).toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}
+                            {formatSystemCurrency(studentFaturas.filter(f => f.status === 'Pago').reduce((acc, f) => acc + f.valor, 0), config?.moeda_padrao || systemCurrency)}
                           </p>
                           <p className="text-xs text-emerald-600 mt-0.5">{studentFaturas.filter(f => f.status === 'Pago').length} pagamentos confirmados</p>
                         </div>
                         <div className="bg-amber-50 dark:bg-amber-950/20 p-4 rounded-2xl border border-amber-100 dark:border-amber-900/30">
                           <p className="text-[10px] uppercase tracking-wider text-amber-600 dark:text-amber-400 font-bold">Valor Pendente</p>
                           <p className="text-2xl font-black text-amber-700 dark:text-amber-300 mt-1">
-                            {studentFaturas.filter(f => f.status === 'Pendente').reduce((acc, f) => acc + f.valor, 0).toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}
+                            {formatSystemCurrency(studentFaturas.filter(f => f.status === 'Pendente').reduce((acc, f) => acc + f.valor, 0), config?.moeda_padrao || systemCurrency)}
                           </p>
                           <p className="text-xs text-amber-600 mt-0.5">{studentFaturas.filter(f => f.status === 'Pendente').length} facturas aguardando pagamento</p>
                         </div>
                         <div className="bg-rose-50 dark:bg-rose-950/20 p-4 rounded-2xl border border-rose-100 dark:border-rose-900/30">
                           <p className="text-[10px] uppercase tracking-wider text-rose-600 dark:text-rose-400 font-bold">Valor em Atraso</p>
                           <p className="text-2xl font-black text-rose-700 dark:text-rose-300 mt-1">
-                            {studentFaturas.filter(f => f.status === 'Atrasado').reduce((acc, f) => acc + f.valor, 0).toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}
+                            {formatSystemCurrency(studentFaturas.filter(f => f.status === 'Atrasado').reduce((acc, f) => acc + f.valor, 0), config?.moeda_padrao || systemCurrency)}
                           </p>
                           <p className="text-xs text-rose-600 mt-0.5">{studentFaturas.filter(f => f.status === 'Atrasado').length} facturas vencidas</p>
                         </div>
@@ -11950,7 +12043,7 @@ export default function TenantPortal({
                                         </td>
                                         <td className="px-6 py-4 font-medium text-slate-700 dark:text-slate-300">{f.descricao}</td>
                                         <td className="px-6 py-4 font-bold text-slate-900 dark:text-white">
-                                          {f.valor.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}
+                                          {formatSystemCurrency(f.valor, config?.moeda_padrao || systemCurrency)}
                                         </td>
                                         <td className="px-6 py-4 text-slate-500">{new Date(f.data_vencimento).toLocaleDateString('pt-BR')}</td>
                                         <td className="px-6 py-4">
@@ -11969,10 +12062,11 @@ export default function TenantPortal({
                                                 <button
                                                   onClick={async () => {
                                                     try {
+                                                      const formattedVal = formatSystemCurrency(f.valor, config?.moeda_padrao || systemCurrency);
                                                       await addDoc(collection(db, 'notificacoes'), {
                                                         destinatario_id: 'todos',
                                                         titulo: 'Alerta de Prazo de Mensalidade',
-                                                        mensagem: `A fatura "${f.descricao}" do estudante ${usr?.nome} está pendente no valor de ${f.valor.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}.`,
+                                                        mensagem: `A fatura "${f.descricao}" do estudante ${usr?.nome} está pendente no valor de ${formattedVal}.`,
                                                         tipo: 'alerta',
                                                         lido: false,
                                                         created_at: new Date().toISOString()
@@ -11981,8 +12075,8 @@ export default function TenantPortal({
                                                       if (stud?.user_id) {
                                                         await addDoc(collection(db, 'notificacoes'), {
                                                           destinatario_id: stud.user_id,
-                                                          titulo: '⏳ Vencimento de Mensalidade Escolar',
-                                                          mensagem: `A sua mensalidade "${f.descricao}" no valor de ${f.valor.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })} está próxima do vencimento (${new Date(f.data_vencimento).toLocaleDateString('pt-BR')}). Por favor regularize o pagamento.`,
+                                                          titulo: 'Vencimento de Mensalidade Escolar',
+                                                          mensagem: `A sua mensalidade "${f.descricao}" no valor de ${formattedVal} está próxima do vencimento (${new Date(f.data_vencimento).toLocaleDateString('pt-BR')}). Por favor regularize o pagamento.`,
                                                           tipo: 'alerta',
                                                           lido: false,
                                                           created_at: new Date().toISOString()
@@ -11993,7 +12087,7 @@ export default function TenantPortal({
                                                         studentName: usr?.nome || "Student",
                                                         description: f.descricao,
                                                         dueDate: new Date(f.data_vencimento).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }),
-                                                        amountFormatted: f.valor.toLocaleString("pt-MZ", { style: "currency", currency: "MZN" })
+                                                        amountFormatted: formattedVal
                                                       });
                                                       await queueOrSendEmail(
                                                         usr?.email || "general@school.edu",
@@ -12020,6 +12114,7 @@ export default function TenantPortal({
                                                 <button
                                                   onClick={async () => {
                                                     try {
+                                                      const formattedVal = formatSystemCurrency(f.valor, config?.moeda_padrao || systemCurrency);
                                                       await setDoc(doc(db, 'faturas_estudantes', f.id!), {
                                                         status: 'Pago',
                                                         pago_em: new Date().toISOString()
@@ -12028,13 +12123,13 @@ export default function TenantPortal({
                                                         "Confirmar Pagamento",
                                                         "FaturaEstudante",
                                                         f.id!,
-                                                        `Pagamento confirmado para factura "${f.descricao}" no valor de MZN ${f.valor}.`
+                                                        `Pagamento confirmado para factura "${f.descricao}" no valor de ${formattedVal}.`
                                                       );
 
                                                       const tmplReceipt = EmailTemplates.paymentReceipt({
                                                         studentName: usr?.nome || "Student",
                                                         description: f.descricao,
-                                                        amountFormatted: f.valor.toLocaleString("pt-MZ", { style: "currency", currency: "MZN" })
+                                                        amountFormatted: formattedVal
                                                       });
                                                       await queueOrSendEmail(
                                                         usr?.email || "general@school.edu",
@@ -12161,7 +12256,7 @@ export default function TenantPortal({
                                               </span>
                                             )}
                                           </div>
-                                          <p className="text-[10px] font-mono text-slate-500 mt-1">Total: {totalValor.toLocaleString('pt-MZ', { style: 'currency', currency: 'MZN' })}</p>
+                                          <p className="text-[10px] font-mono text-slate-500 mt-1">Total: {formatSystemCurrency(totalValor, config?.moeda_padrao || systemCurrency)}</p>
                                         </td>
                                         <td className="px-6 py-4 text-right">
                                           <button
@@ -17891,6 +17986,13 @@ export default function TenantPortal({
                   <PublicFaqView
                     tipoInstituicao={tenant?.tipoInstituicao}
                     onOpenSupport={() => setActiveTab('support_portal')}
+                    supportBlocked={isSubscriptionExpired}
+                    onBlockedSupport={() =>
+                      showSystemNotification(
+                        'Função indisponível: A solicitação de assistência está bloqueada porque a conta expirou.',
+                        'erro'
+                      )
+                    }
                   />
                 </Suspense>
               </ModuleErrorBoundary>
@@ -17904,6 +18006,10 @@ export default function TenantPortal({
                     tipoInstituicao={effectiveTipoInstituicao}
                     showNotification={showSystemNotification}
                     sandboxTenantId={sandboxMode ? currentTenantId : undefined}
+                    isExpired={isSubscriptionExpired}
+                    expiryDate={expiredDateString}
+                    isAdmin={isInstitutionAdmin}
+                    onOpenRenewal={() => setIsRenewalModalOpen(true)}
                   />
                 </Suspense>
               </ModuleErrorBoundary>
@@ -17936,7 +18042,7 @@ export default function TenantPortal({
                   Você atingiu o limite de cadastros!
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Aumente seu limite instantaneamente alterando seu plano ou adicionando cotas adicionais por apenas $2/mês por cadastro extra.
+                  Aumente seu limite instantaneamente alterando seu plano ou adicionando cotas adicionais por apenas {formatSystemCurrency(2, systemCurrency)}/mês por cadastro extra.
                 </p>
               </div>
               <button 
@@ -17978,7 +18084,7 @@ export default function TenantPortal({
                         </div>
                         <p className="text-slate-400 text-[10px] line-clamp-2 h-7">{p.descricao}</p>
                         <div className="mt-3">
-                          <span className="text-slate-900 font-sans font-extrabold text-base">${p.preco}</span>
+                          <span className="text-slate-900 font-sans font-extrabold text-base">{formatSystemCurrency(p.preco, systemCurrency)}</span>
                           <span className="text-slate-400 font-mono text-[10px]"> /mês</span>
                         </div>
                         
@@ -18000,10 +18106,10 @@ export default function TenantPortal({
                     <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1">
                       Opção B: Comprar Cadastros Extras
                     </h4>
-                    <p className="text-[10px] text-slate-500">Mantenha seu plano atual e adicione cotas extras por $2/mês cada.</p>
+                    <p className="text-[10px] text-slate-500">Mantenha seu plano atual e adicione cotas extras por {formatSystemCurrency(2, systemCurrency)}/mês cada.</p>
                   </div>
                   <div className="bg-white px-2 py-1 rounded-lg border border-slate-200 font-sans text-xs font-bold text-indigo-700">
-                    $2 USD / extra
+                    {formatSystemCurrency(2, systemCurrency)} / extra
                   </div>
                 </div>
 
@@ -18041,7 +18147,7 @@ export default function TenantPortal({
                   <div className="text-right shrink-0">
                     <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Custo Adicional</p>
                     <h5 className="text-lg font-black font-sans text-indigo-600 mt-1">
-                      +${additionalSlots * 2} USD
+                      +{formatSystemCurrency(additionalSlots * 2, systemCurrency)}
                     </h5>
                   </div>
                 </div>
@@ -18053,7 +18159,7 @@ export default function TenantPortal({
                   <p className="text-xs text-slate-400 font-medium">Estimativa da Nova Mensalidade</p>
                   <div className="flex items-baseline gap-1 mt-1">
                     <span className="text-2xl font-black font-sans text-slate-900">
-                      ${(allPlans.find(p => p.id === selectedPlanId)?.preco ?? 0) + (additionalSlots * 2)} USD
+                      {formatSystemCurrency((allPlans.find(p => p.id === selectedPlanId)?.preco ?? 0) + (additionalSlots * 2), systemCurrency)}
                     </span>
                     <span className="text-xs text-slate-400 font-mono">/mês faturado</span>
                   </div>
@@ -18933,17 +19039,18 @@ export default function TenantPortal({
                     criado_em: new Date().toISOString()
                   });
 
+                  const formattedFaturaVal = formatSystemCurrency(faturaForm.valor, config?.moeda_padrao || systemCurrency);
                   await tenantAuditLog(
                     "Criar Fatura",
                     "FaturaEstudante",
                     faturaForm.estudante_id,
-                    `Emitida fatura "${faturaForm.descricao}" no valor de MZN ${faturaForm.valor} para o aluno ${usr?.nome || 'Estudante'}.`
+                    `Emitida fatura "${faturaForm.descricao}" no valor de ${formattedFaturaVal} para o aluno ${usr?.nome || 'Estudante'}.`
                   );
 
                   // Send email notification to parent (Rule 6.1)
                   const invTmpl = EmailTemplates.newInvoiceIssued({
                     description: faturaForm.descricao,
-                    amountFormatted: faturaForm.valor.toLocaleString("pt-MZ", { style: "currency", currency: "MZN" }),
+                    amountFormatted: formattedFaturaVal,
                     dueDate: new Date(faturaForm.data_vencimento).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })
                   });
                   await queueOrSendEmail(
@@ -19006,7 +19113,7 @@ export default function TenantPortal({
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-1">Valor do Lançamento (MZN)</label>
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">Valor do Lançamento ({config?.moeda_padrao || systemCurrency})</label>
                 <input
                   type="number"
                   required
@@ -22611,6 +22718,13 @@ export default function TenantPortal({
                 <button
                   key={item.id}
                   onClick={() => {
+                    if (item.id === 'support_portal' && isSubscriptionExpired) {
+                      showSystemNotification(
+                        'Função indisponível: A solicitação de assistência está bloqueada porque a conta expirou.',
+                        'erro'
+                      );
+                      return;
+                    }
                     guardAction(() => {
                       setActiveTab(item.id);
                       setIsFormDirty(false); // Reset dirty state on successful navigation
@@ -23313,6 +23427,21 @@ export default function TenantPortal({
             />
           </Suspense>
         </ModuleErrorBoundary>
+      )}
+
+      {isRenewalModalOpen && tenant && (
+        <TenantRenewalModal
+          tenant={tenant}
+          userEmail={currentUserEmail || tenant.email_admin || ''}
+          userName={loggedInUserName}
+          userId={loggedInUser?.id}
+          isLoginGate={false}
+          onClose={() => setIsRenewalModalOpen(false)}
+          onRenewalRequested={(msg) => {
+            showSystemNotification(msg, 'sucesso');
+            setIsRenewalModalOpen(false);
+          }}
+        />
       )}
 
       {isCookiePolicyOpen && (

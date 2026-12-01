@@ -117,6 +117,9 @@ import {
   CookiePreferences
 } from './lib/cookies';
 import { isProductionTenantRecord } from './lib/portalNavigation';
+import { isTenantSubscriptionExpired, isInstitutionAdminRole } from './lib/subscriptionUtils';
+import { formatSystemCurrency, useSystemCurrency } from './lib/currency';
+import { TenantRenewalModal } from './components/TenantRenewalModal';
 import { CookieBanner } from './components/CookieBanner';
 import { PasswordPolicyIndicator } from './components/PasswordPolicyIndicator';
 import { validatePasswordPolicy } from './shared/passwordPolicy';
@@ -158,12 +161,19 @@ export default function App() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [plans, setPlans] = useState<Plano[]>([]);
   const [loading, setLoading] = useState(false);
+  const systemCurrency = useSystemCurrency();
   const [activeTheme, setActiveTheme] = useState<string>(getThemePreference());
   const [isThemeDropdownOpen, setIsThemeDropdownOpen] = useState(false);
   const [systemLang, setSystemLang] = useState<string>(getSystemLanguage());
   const [isLangDropdownOpen, setIsLangDropdownOpen] = useState(false);
   const [isCookiePolicyOpen, setIsCookiePolicyOpen] = useState(false);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+  const [expiredAdminGate, setExpiredAdminGate] = useState<{
+    tenant: Tenant;
+    userDoc: any;
+    role: string;
+    tenantId: string;
+  } | null>(null);
 
   // Sync currentView changes to persistent storage
   useEffect(() => {
@@ -347,6 +357,7 @@ export default function App() {
     setSelectedRole('admin');
     setAuthSessionKey('anon');
     setFirstLoginResetUser(null);
+    setExpiredAdminGate(null);
     setIsLoginModalOpen(false);
     saveCurrentView('landing');
     setCurrentView('landing');
@@ -1276,6 +1287,18 @@ export default function App() {
       setLoginEmail('');
       setLoginPassword('');
       setIsLoginModalOpen(false);
+
+      if (isTenantSubscriptionExpired(matchedTenant) && isInstitutionAdminRole(targetRole)) {
+        setExpiredAdminGate({
+          tenant: matchedTenant,
+          userDoc: userDocData,
+          role: targetRole,
+          tenantId: targetTenantId,
+        });
+        setLoginLoading(false);
+        return;
+      }
+
       saveCurrentView('tenant');
       setCurrentView('tenant');
       setLoginLoading(false);
@@ -1357,6 +1380,7 @@ export default function App() {
       setAuthSessionKey(`${firstLoginResetUser.id}_${resetRole}_${resetTenant}_${resetTs}`);
       
       // Reset first login state
+      const resetUserSnapshot = { ...firstLoginResetUser };
       setFirstLoginResetUser(null);
       setFirstLoginResetCurrentPassword('');
       setNewFirstPassword('');
@@ -1364,6 +1388,28 @@ export default function App() {
       setLoginEmail('');
       setLoginPassword('');
       setIsLoginModalOpen(false);
+
+      if (!isSupportUser && isInstitutionAdminRole(resetRole)) {
+        try {
+          let resetMatchedTenant: Tenant | null = tenants.find((t) => t.id === resetTenant) || null;
+          if (!resetMatchedTenant && resetTenant && resetTenant !== 'default') {
+            const tSnap = await getDoc(doc(db, 'tenants', resetTenant));
+            if (tSnap.exists()) {
+              resetMatchedTenant = { ...(tSnap.data() as Tenant), id: tSnap.id };
+            }
+          }
+          if (resetMatchedTenant && isTenantSubscriptionExpired(resetMatchedTenant)) {
+            setExpiredAdminGate({
+              tenant: resetMatchedTenant,
+              userDoc: resetUserSnapshot,
+              role: resetRole,
+              tenantId: resetTenant,
+            });
+            return;
+          }
+        } catch {}
+      }
+
       const nextView = isSupportUser ? 'superadmin' : 'tenant';
       saveCurrentView(nextView);
       setCurrentView(nextView);
@@ -2636,7 +2682,7 @@ export default function App() {
                       >
                         {plans.map(p => (
                           <option key={p.id} value={p.id} className="bg-slate-900">
-                            {p.nome} — R$ {p.preco}/mês
+                            {p.nome} — {formatSystemCurrency(p.preco, systemCurrency)}/mês
                           </option>
                         ))}
                       </select>
@@ -2798,6 +2844,26 @@ export default function App() {
             />
           </Suspense>
         </ErrorBoundary>
+      )}
+
+      {/* EXPIRED INSTITUTION ADMIN LOGIN GATE MODAL */}
+      {expiredAdminGate && (
+        <TenantRenewalModal
+          tenant={expiredAdminGate.tenant}
+          userEmail={expiredAdminGate.userDoc?.email || ''}
+          userName={expiredAdminGate.userDoc?.nome || ''}
+          userId={expiredAdminGate.userDoc?.id || ''}
+          plans={plans}
+          isLoginGate={true}
+          onProceedToAccount={() => {
+            setExpiredAdminGate(null);
+            saveCurrentView('tenant');
+            setCurrentView('tenant');
+          }}
+          onRenewalRequested={(msg) => {
+            showNotification(msg, 'sucesso');
+          }}
+        />
       )}
 
       {/* COMPLIANT COOKIE CONSENT BANNER & POLICY MODAL */}

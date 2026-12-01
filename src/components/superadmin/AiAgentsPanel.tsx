@@ -18,6 +18,10 @@ import {
   Eye,
   EyeOff,
   Workflow,
+  Database,
+  UserCheck,
+  Terminal,
+  Lock,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
 import { getCookie } from '../../lib/cookies';
@@ -27,10 +31,20 @@ import {
   AI_PROVIDER_ORDER,
   getAiModelSpec,
 } from '../../shared/aiModels';
+import {
+  AI_CAPABILITIES_CATALOG,
+  AI_CAPABILITY_CATEGORIES,
+  DEFAULT_AI_CAPABILITIES,
+  countEnabledCapabilities,
+  getEnabledCapabilityDefinitions,
+  normalizeAiCapabilities,
+  type AiCapabilityKey,
+} from '../../shared/aiCapabilities';
 import { N8nWorkflowStudio } from './N8nWorkflowStudio';
 import type {
   SupportAgentStatus,
   SupportAiAgentWithConfig,
+  SupportAiCapabilities,
   SupportAiExecutionMode,
   SupportAiModel,
   SupportAiProviderStatus,
@@ -133,12 +147,16 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
   const [formFaqOnly, setFormFaqOnly] = useState(true);
   const [formAutoReply, setFormAutoReply] = useState(false);
   const [formKeywords, setFormKeywords] = useState('humano, urgente, reclamação, falar com atendente');
+  const [formCapabilities, setFormCapabilities] = useState<SupportAiCapabilities>(() => ({
+    ...DEFAULT_AI_CAPABILITIES,
+  }));
 
   // Sandbox Modal
   const [sandboxItem, setSandboxItem] = useState<SupportAiAgentWithConfig | null>(null);
   const [sbSubject, setSbSubject] = useState('Dúvida sobre emissão de recibo');
   const [sbTenantId, setSbTenantId] = useState('global');
   const [sbRole, setSbRole] = useState('tenant_admin');
+  const [sbRequesterEmail, setSbRequesterEmail] = useState('');
   const [sbMessage, setSbMessage] = useState('');
   const [sbRunning, setSbRunning] = useState(false);
   const [sbError, setSbError] = useState('');
@@ -210,6 +228,7 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
     setFormFaqOnly(true);
     setFormAutoReply(false);
     setFormKeywords('humano, urgente, reclamação, falar com atendente');
+    setFormCapabilities({ ...DEFAULT_AI_CAPABILITIES });
     setErrorMsg('');
     setModalError('');
     setIsModalOpen(true);
@@ -237,9 +256,25 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
     setFormFaqOnly(config.usar_apenas_faq_autorizada !== false);
     setFormAutoReply(Boolean(config.auto_responder_tickets));
     setFormKeywords((config.palavras_chave_escalonamento || []).join(', '));
+    setFormCapabilities(normalizeAiCapabilities(config.capacidades_acesso));
     setErrorMsg('');
     setModalError('');
     setIsModalOpen(true);
+  };
+
+  const handleToggleCapability = (key: AiCapabilityKey) => {
+    setFormCapabilities((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
+
+  const handleSetAllCapabilities = (enabled: boolean) => {
+    const next = { ...formCapabilities };
+    for (const def of AI_CAPABILITIES_CATALOG) {
+      next[def.key] = enabled;
+    }
+    setFormCapabilities(next);
   };
 
   const handleSaveAgent = async (e: React.FormEvent) => {
@@ -274,6 +309,7 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
         usar_apenas_faq_autorizada: formFaqOnly,
         auto_responder_tickets: formAutoReply,
         palavras_chave_escalonamento: keywords,
+        capacidades_acesso: formCapabilities,
       };
       if (formEmail.trim()) {
         payload.email = formEmail.trim().toLowerCase();
@@ -367,6 +403,7 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
     setSbSubject('Dúvida sobre sistema SGE');
     setSbTenantId(tenantsList[0]?.id || 'global');
     setSbRole('tenant_admin');
+    setSbRequesterEmail('');
     setSbMessage('');
     setSbError('');
     setSbResult(null);
@@ -415,6 +452,7 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
           assunto: sbSubject.trim(),
           tenant_id: sbTenantId,
           role: sbRole,
+          ...(sbRequesterEmail.trim() ? { solicitante_email: sbRequesterEmail.trim().toLowerCase() } : {}),
           mensagem: sbMessage.trim(),
         }),
       });
@@ -625,6 +663,32 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
                 </div>
 
                 <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{config.prompt_sistema}</p>
+
+                {(() => {
+                  const enabledCaps = getEnabledCapabilityDefinitions(config.capacidades_acesso);
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 mr-1">
+                        {t('aiAgents.capabilities_badge_prefix')} ({enabledCaps.length}):
+                      </span>
+                      {enabledCaps.length === 0 ? (
+                        <span className="text-[10px] text-slate-400 italic">
+                          {t('aiAgents.capabilities_none')}
+                        </span>
+                      ) : (
+                        enabledCaps.map((cap) => (
+                          <span
+                            key={cap.key}
+                            title={cap.description}
+                            className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                          >
+                            {cap.shortLabel}
+                          </span>
+                        ))
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {usesN8n && (
                   <div
@@ -1067,6 +1131,115 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
                 />
               </div>
 
+              {/* CHECKLIST DE CAPACIDADES E ACESSOS DO AGENTE IA */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
+                  <div>
+                    <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 text-xs">
+                      <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>{t('aiAgents.capabilities_title')}</span>
+                      <span className="ml-1 px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-[10px] font-bold tabular-nums">
+                        {countEnabledCapabilities(formCapabilities)}/{AI_CAPABILITIES_CATALOG.length}
+                      </span>
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t('aiAgents.capabilities_subtitle')}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setFormCapabilities({ ...DEFAULT_AI_CAPABILITIES })}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {t('aiAgents.capabilities_preset_default')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSetAllCapabilities(true)}
+                      className="px-2 py-1 rounded border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950 cursor-pointer"
+                    >
+                      {t('aiAgents.capabilities_select_all')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSetAllCapabilities(false)}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {t('aiAgents.capabilities_clear_all')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {AI_CAPABILITY_CATEGORIES.map((cat) => {
+                    const catItems = AI_CAPABILITIES_CATALOG.filter((c) => c.category === cat.id);
+                    const CatIcon =
+                      cat.id === 'sistema'
+                        ? Terminal
+                        : cat.id === 'solicitante'
+                        ? UserCheck
+                        : Database;
+
+                    return (
+                      <div key={cat.id} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                            <CatIcon className="w-3.5 h-3.5 text-indigo-500" />
+                            <span>{cat.label}</span>
+                          </div>
+                          <span className="text-[10px] text-slate-400">{cat.subtitle}</span>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-1.5">
+                          {catItems.map((cap) => {
+                            const checked = Boolean(formCapabilities[cap.key]);
+                            return (
+                              <label
+                                key={cap.key}
+                                className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                                  checked
+                                    ? 'bg-white dark:bg-slate-900 border-indigo-300 dark:border-indigo-700/70 shadow-2xs'
+                                    : 'bg-slate-50/50 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-85 hover:opacity-100'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => handleToggleCapability(cap.key)}
+                                  className="w-4 h-4 mt-0.5 accent-indigo-600 shrink-0"
+                                />
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className="font-semibold text-slate-900 dark:text-white text-[11px]">
+                                      {cap.label}
+                                    </span>
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold border whitespace-nowrap ${
+                                        cap.requiresRequester
+                                          ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                                          : 'bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                                      }`}
+                                    >
+                                      {cap.requiresRequester && <Lock className="w-2.5 h-2.5" />}
+                                      {cap.scopeBadge}
+                                    </span>
+                                  </div>
+                                  <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                                    {cap.description}
+                                  </p>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="space-y-2 pt-1">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
@@ -1197,6 +1370,19 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
 
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  {t('aiAgents.sandbox_requester_email')}
+                </label>
+                <input
+                  type="email"
+                  value={sbRequesterEmail}
+                  onChange={(e) => setSbRequesterEmail(e.target.value)}
+                  placeholder="Opcional: ex. director@escola.mz (para simular contexto do solicitante)"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   {t('aiAgents.sandbox_message')}
                 </label>
                 <textarea
@@ -1272,6 +1458,24 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
                           className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono tabular-nums text-slate-700 dark:text-slate-300"
                         >
                           {tr.nodeName} ({tr.durationMs}ms)
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {Array.isArray(sbResult.contexto_usado) && sbResult.contexto_usado.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1">
+                    <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      {t('aiAgents.sandbox_context_used')}:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {sbResult.contexto_usado.map((capLabel) => (
+                        <span
+                          key={capLabel}
+                          className="px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300"
+                        >
+                          {capLabel}
                         </span>
                       ))}
                     </div>

@@ -9,9 +9,11 @@ import {
 } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { isFirestoreQuotaExhausted } from '../lib/localDb';
-import { collection, addDoc, updateDoc, setDoc, doc, getDocs, query, where, deleteDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, query, where } from 'firebase/firestore';
+import { addDoc, updateDoc, setDoc, deleteDoc } from '../lib/guardedFirestore';
 import { sendBrowserNotification } from '../lib/browserNotifications';
 import { sendAppNotification, notifyActivityAssigned } from '../services/notificationDispatcher';
+import { formatSystemCurrency } from '../lib/currency';
 import { 
   ActividadePendente, SeveridadeActividade, StatusActividade, 
   CategoriaAtribuicaoActividade, Docente, Estudante, Escola, Turma, 
@@ -779,7 +781,7 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
           newItemsToAdd.push({
             tenant_id: tenantId,
             titulo: `Regularização Financeira: ${fat.descricao}`,
-            detalhes: `Fatura de propina/serviço no valor de ${fat.valor.toLocaleString('pt-MZ')} MT (Vencimento: ${fat.data_vencimento}) para o estudante ${student?.nome || 'Aluno'}.`,
+            detalhes: `Fatura de propina/serviço no valor de ${formatSystemCurrency(fat.valor)} (Vencimento: ${fat.data_vencimento}) para o estudante ${student?.nome || 'Aluno'}.`,
             responsavel_id: respId,
             responsavel_nome: respName,
             responsavel_cargo: 'Encarregado de Educação',
