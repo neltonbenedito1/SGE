@@ -650,6 +650,35 @@
         "updated_by": { "type": "string" }
       },
       "required": ["currency", "updated_at"]
+    },
+    "UserAccessToken": {
+      "title": "UserAccessToken",
+      "description": "Hashed personal mobile access token record (raw token is never persisted)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "user_id": { "type": "string" },
+        "user_email": { "type": "string" },
+        "user_nome": { "type": "string" },
+        "tenant_id": { "type": "string" },
+        "role": { "type": "string" },
+        "escola_id": { "type": "string" },
+        "tipo_instituicao": { "type": "string" },
+        "source": { "type": "string", "enum": ["manual", "mobile_session"] },
+        "platform": { "type": "string" },
+        "token_hash": { "type": "string" },
+        "token_prefix": { "type": "string" },
+        "token_hint": { "type": "string" },
+        "scopes": { "type": "array" },
+        "ativo": { "type": "boolean" },
+        "revoked": { "type": "boolean" },
+        "expires_at": { "type": "string" },
+        "created_by": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "last_used_at": { "type": "string" }
+      },
+      "required": ["id", "user_id", "tenant_id", "role", "token_hash", "token_hint", "ativo", "revoked", "created_at"]
     }
   },
   "firestore": {
@@ -808,6 +837,10 @@
     "/system_config/platform_settings": {
       "schema": { "$ref": "#/entities/PlatformSettings" },
       "description": "Global SuperAdmin platform settings such as system-wide currency"
+    },
+    "/user_access_tokens/{id}": {
+      "schema": { "$ref": "#/entities/UserAccessToken" },
+      "description": "Hashed per-user personal access tokens for mobile login and full account synchronization"
     }
   }
 }

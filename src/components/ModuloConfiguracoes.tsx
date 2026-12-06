@@ -29,7 +29,8 @@ import {
   FileText,
   Bell,
   BookMarked,
-  LayoutTemplate
+  LayoutTemplate,
+  Smartphone
 } from 'lucide-react';
 import { TenantConfig, IntervaloHorario } from '../types';
 import { LANGUAGES } from '../lib/translation';
@@ -63,6 +64,7 @@ interface ModuloConfiguracoesProps {
   onSyncHolidays?: (country: string) => Promise<void>;
   existingClasses?: any[];
   onFormulariosUpdated?: () => void;
+  onOpenMobileTokenModal?: () => void;
 }
 
 export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
@@ -80,7 +82,8 @@ export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
   worldCountries = [],
   onSyncHolidays,
   existingClasses = [],
-  onFormulariosUpdated
+  onFormulariosUpdated,
+  onOpenMobileTokenModal,
 }) => {
   const systemCurrency = useSystemCurrency();
   const [activeSection, setActiveSection] = useState<string>('geral');
@@ -1565,10 +1568,11 @@ export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
                       : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  <div className="font-bold text-xs flex items-center gap-2">
-                    <Sliders className="w-3.5 h-3.5" /> Provedor do Sistema (Global)
+                  <div className="font-bold text-xs flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2"><Sliders className="w-3.5 h-3.5" /> Provedor do Sistema (noreplay / SysEdu)</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">Ativo por padrão</span>
                   </div>
-                  <p className="text-[11px] text-slate-400 mt-1">Usa o servidor SMTP padrão configurado para a plataforma.</p>
+                  <p className="text-[11px] text-slate-400 mt-1">Usa o servidor padrão ativo <strong>noreplay</strong> com identificador <strong>SysEdu</strong> (&lt;noreplay@sysedu.edu.mz&gt;).</p>
                 </button>
 
                 <button
@@ -1711,6 +1715,27 @@ export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
                   </label>
                 </div>
               </div>
+
+              {onOpenMobileTokenModal && (
+                <div className="mt-4 p-4 rounded-2xl border border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-xs font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
+                      <Smartphone className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                      Token Pessoal de Acesso Mobile
+                    </h4>
+                    <p className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5">
+                      Gere ou renove o seu token para entrar no aplicativo mobile com acesso aos seus dados, escolas, turmas e notificações.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenMobileTokenModal}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 shadow-xs"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" /> Gerir Token Mobile
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

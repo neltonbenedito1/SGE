@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, Suspense } from 'react';
+import { createPortal } from 'react-dom';
 import { seedDatabaseIfEmpty, db, auth, registerUserInFirebaseAuth } from './lib/firebase';
 import { 
   signInWithEmailAndPassword, 
@@ -124,7 +125,8 @@ import { CookieBanner } from './components/CookieBanner';
 import { PasswordPolicyIndicator } from './components/PasswordPolicyIndicator';
 import { validatePasswordPolicy } from './shared/passwordPolicy';
 import { SessionStateService } from './lib/userState';
-import { localDb } from './lib/localDb';
+import { localDb, isQuotaError, markFirestoreQuotaExhausted } from './lib/localDb';
+import { reportSystemError } from './lib/globalErrorHandler';
 import { SearchableDropdown } from './components/SearchableDropdown';
 import { WORLD_COUNTRIES } from './shared/catalogs';
 
@@ -401,45 +403,103 @@ export default function App() {
     };
     window.addEventListener('sge-global-alert', handleGlobalJsAlert);
 
-    // Intercept unhandled runtime JS errors
-    const handleUncaughtError = (event: ErrorEvent) => {
-      const msg = event.message || '';
-      if (
-        msg &&
-        !msg.includes('ResizeObserver') &&
-        !msg.includes('Script error') &&
-        !msg.toLowerCase().includes('websocket') &&
-        !msg.toLowerCase().includes('ws://') &&
-        !msg.toLowerCase().includes('wss://')
-      ) {
-        console.warn('Intercepted unhandled JS Error:', msg);
-        setJsPopup({
-          title: ' Aviso de Execução JavaScript',
-          message: msg,
-          type: 'error'
-        });
+    const isBenignOrTransientError = (rawMessage: string, rawErr?: any): boolean => {
+      const lower = (rawMessage || '').toLowerCase();
+      if (!lower) return true;
+      if (isQuotaError(rawErr) || lower.includes('resource-exhausted') || lower.includes('quota')) {
+        markFirestoreQuotaExhausted();
+        return true;
       }
+      return (
+        lower.includes('resizeobserver') ||
+        lower.includes('script error') ||
+        lower.includes('websocket') ||
+        lower.includes('ws://') ||
+        lower.includes('wss://') ||
+        lower.includes('canceled') ||
+        lower.includes('cancelled') ||
+        lower.includes('aborterror') ||
+        lower.includes('the user aborted') ||
+        lower.includes('failed to fetch') ||
+        lower.includes('networkerror') ||
+        lower.includes('load failed') ||
+        lower.includes('client is offline') ||
+        lower.includes('could not reach cloud firestore') ||
+        lower.includes('chunkloaderror') ||
+        lower.includes('loading chunk') ||
+        lower.includes('dynamically imported module')
+      );
+    };
+
+    // Intercept unhandled runtime JS errors without blocking UI on transient network/stream notices
+    const handleUncaughtError = (event: ErrorEvent) => {
+      const msg = event.message || event.error?.message || '';
+      if (!msg) return;
+      if (isBenignOrTransientError(msg, event.error)) {
+        return;
+      }
+      console.warn('Intercepted unhandled JS Error:', msg);
+      reportSystemError(event.error || msg, {
+        origem: 'sistema',
+        modulo: 'GlobalErrorInterceptor',
+        acao: 'UncaughtError',
+        silent: true,
+      });
+      setJsPopup({
+        title: 'Aviso de Execução do Sistema',
+        message: msg,
+        type: 'error'
+      });
     };
 
     const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
-      const reason = event.reason?.message || event.reason;
-      if (reason && typeof reason === 'string') {
-        const reasonStr = String(reason);
-        if (
-          !reasonStr.includes('canceled') &&
-          !reasonStr.toLowerCase().includes('websocket') &&
-          !reasonStr.toLowerCase().includes('ws://') &&
-          !reasonStr.toLowerCase().includes('wss://')
-        ) {
-          console.warn('Intercepted unhandled Promise Rejection:', reasonStr);
-          setJsPopup({
-            title: ' Aviso de Operação Assíncrona (JS)',
-            message: reasonStr,
-            type: 'error'
-          });
-        }
+      const rawReason = event.reason;
+      const reasonStr =
+        rawReason instanceof Error
+          ? rawReason.message
+          : typeof rawReason === 'string'
+          ? rawReason
+          : rawReason && typeof rawReason === 'object' && 'message' in rawReason
+          ? String((rawReason as any).message)
+          : '';
+      if (!reasonStr) return;
+      if (isBenignOrTransientError(reasonStr, rawReason)) {
+        return;
       }
+      console.warn('Intercepted unhandled Promise Rejection:', reasonStr);
+      reportSystemError(rawReason, {
+        origem: 'sistema',
+        modulo: 'GlobalErrorInterceptor',
+        acao: 'UnhandledRejection',
+        silent: true,
+      });
+      setJsPopup({
+        title: 'Aviso de Operação Assíncrona',
+        message: reasonStr,
+        type: 'error'
+      });
     };
+
+    // Detectar link de reposição de senha do Firebase (?mode=resetPassword&oobCode=...)
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const mode = urlParams.get('mode');
+      const oobCode = urlParams.get('oobCode');
+      const emailParam = urlParams.get('email');
+      if (mode === 'resetPassword' && oobCode) {
+        setForgotOtp(oobCode);
+        if (emailParam) setForgotEmail(emailParam);
+        setForgotOtpRequested(true);
+        setIsForgotPasswordOpen(true);
+        urlParams.delete('mode');
+        urlParams.delete('oobCode');
+        urlParams.delete('apiKey');
+        urlParams.delete('lang');
+        const cleanedQuery = urlParams.toString();
+        const nextUrl = `${window.location.pathname}${cleanedQuery ? `?${cleanedQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {}
 
     window.addEventListener('error', handleUncaughtError);
     window.addEventListener('unhandledrejection', handleUnhandledRejection);
@@ -815,40 +875,16 @@ export default function App() {
           setForgotError(data.error || 'Nenhuma conta associada a este endereço de e-mail foi encontrada no sistema.');
           return;
         }
-        throw new Error(data.error || 'Falha ao solicitar código OTP.');
+        throw new Error(data.error || 'Falha ao enviar e-mail de reposição pelo Firebase.');
       }
 
       setForgotOtpRequested(true);
-      setForgotSuccess(data.message || 'Código OTP enviado com sucesso para o seu e-mail!');
+      setForgotSuccess(
+        data.message ||
+          'E-mail de reposição enviado pelo Firebase Authentication! Verifique a sua caixa de entrada e clique no link ou cole o código (oobCode) recebido.'
+      );
     } catch (err: any) {
-      // Fallback verification against Firestore: Account MUST exist in the system
-      try {
-        const [usersSnap, superSnap, teachersSnap] = await Promise.all([
-          getDocs(query(collection(db, 'users'), where('email', '==', emailClean), limit(1))),
-          getDocs(query(collection(db, 'superusers'), where('email', '==', emailClean), limit(1))),
-          getDocs(query(collection(db, 'docentes'), where('email', '==', emailClean), limit(1)))
-        ]);
-
-        const accountExists = !usersSnap.empty || !superSnap.empty || !teachersSnap.empty;
-        if (!accountExists) {
-          setForgotError('Nenhuma conta associada a este endereço de e-mail foi encontrada no sistema.');
-          return;
-        }
-
-        const otpGen = Math.floor(100000 + Math.random() * 900000).toString();
-        await setDoc(doc(db, 'password_reset_otps', emailClean), {
-          email: emailClean,
-          otp: otpGen,
-          expiresAt: Date.now() + 15 * 60 * 1000,
-          attempts: 0,
-          createdAt: new Date().toISOString(),
-        }, { merge: true });
-
-        setForgotOtpRequested(true);
-        setForgotSuccess('Código OTP gerado com sucesso! Verifique a sua caixa de entrada de e-mail.');
-      } catch (fallbackErr: any) {
-        setForgotError(err.message || 'Erro ao solicitar código OTP.');
-      }
+      setForgotError(err?.message || 'Erro de comunicação ao solicitar reposição pelo servidor Firebase.');
     } finally {
       setForgotLoadingOtp(false);
     }
@@ -860,10 +896,10 @@ export default function App() {
     setForgotSuccess('');
 
     const emailClean = forgotEmail.trim().toLowerCase();
-    const otpClean = forgotOtp.trim();
+    const codeClean = forgotOtp.trim();
 
-    if (!emailClean || !otpClean || !forgotNewPassword) {
-      setForgotError('Por favor, preencha todos os campos obrigatórios.');
+    if (!codeClean || !forgotNewPassword) {
+      setForgotError('Introduza o código (oobCode) ou link enviado pelo Firebase e a nova palavra-passe.');
       return;
     }
 
@@ -872,7 +908,7 @@ export default function App() {
       return;
     }
 
-    const policy = validatePasswordPolicy(forgotNewPassword, emailClean);
+    const policy = validatePasswordPolicy(forgotNewPassword, emailClean || undefined);
     if (!policy.valid) {
       setForgotError(policy.errors[0] || 'A nova senha não atende aos requisitos de segurança.');
       return;
@@ -884,8 +920,9 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: emailClean,
-          otp: otpClean,
+          email: emailClean || undefined,
+          otp: codeClean,
+          oobCode: codeClean,
           newPassword: forgotNewPassword,
           confirmPassword: forgotConfirmPassword,
         }),
@@ -896,8 +933,10 @@ export default function App() {
         throw new Error(data.error || 'Falha ao redefinir a palavra-passe.');
       }
 
-      setForgotSuccess('Palavra-passe alterada com sucesso no Firebase Authentication! Já pode iniciar sessão.');
-      setLoginEmail(emailClean);
+      setForgotSuccess(data.message || 'Palavra-passe alterada com sucesso no Firebase Authentication! Já pode iniciar sessão.');
+      if (data.email || emailClean) {
+        setLoginEmail(data.email || emailClean);
+      }
       setLoginPassword('');
       setTimeout(() => {
         setIsForgotPasswordOpen(false);
@@ -2042,9 +2081,10 @@ export default function App() {
         </div>
       )}
 
-      {/* POPUP MODAL: ESQUECI PALAVRA-PASSE COM OTP */}
-      {isForgotPasswordOpen && (
-        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 z-50 overflow-y-auto animate-in fade-in duration-200">
+      {/* POPUP MODAL: ESQUECI PALAVRA-PASSE VIA FIREBASE (PORTAL OVERLAY) */}
+      {isForgotPasswordOpen && (() => {
+        const forgotModal = (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 z-[999999] overflow-y-auto animate-in fade-in duration-200">
           <div className={`${activeTheme === 'theme-dark' ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'} max-w-md w-full rounded-2xl p-6 shadow-2xl border relative space-y-4`}>
             
             {/* Header */}
@@ -2055,7 +2095,7 @@ export default function App() {
                 </div>
                 <div>
                   <h3 className="font-bold text-sm">Recuperação de Palavra-Passe</h3>
-                  <p className="text-[11px] text-slate-400">Redefina a sua senha através do código de verificação OTP.</p>
+                  <p className="text-[11px] text-slate-400">Envio e validação oficial pelo Firebase Authentication.</p>
                 </div>
               </div>
               <button
@@ -2089,7 +2129,7 @@ export default function App() {
             {/* Form */}
             <form onSubmit={handleVerifyAndResetPassword} className="space-y-4">
               
-              {/* 1. Introdução de E-mail & Botão para solicitar OTP */}
+              {/* 1. Introdução de E-mail & Botão para enviar link/código Firebase */}
               <div>
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
                   Endereço de E-mail Institucional *
@@ -2117,27 +2157,26 @@ export default function App() {
                     ) : (
                       <Send className="w-3.5 h-3.5" />
                     )}
-                    <span>{forgotOtpRequested ? 'Reenviar OTP' : 'Solicitar OTP'}</span>
+                    <span>{forgotOtpRequested ? 'Reenviar E-mail' : 'Enviar E-mail'}</span>
                   </button>
                 </div>
                 <p className="text-[10px] text-slate-500 mt-1">
-                  Um código temporário de 6 dígitos será emitido para o endereço informado.
+                  O Firebase enviará um e-mail com link/código (oobCode) de reposição para a sua conta.
                 </p>
               </div>
 
-              {/* 2. Campo para introduzir o OTP */}
+              {/* 2. Campo para introduzir o código oobCode, link Firebase ou OTP */}
               <div>
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                  Código de Verificação (OTP de 6 dígitos) *
+                  Código Firebase (oobCode), Link Recebido ou OTP *
                 </label>
                 <input
                   type="text"
-                  maxLength={6}
                   required
                   value={forgotOtp}
-                  onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, ''))}
-                  placeholder="000000"
-                  className={`w-full ${activeTheme === 'theme-dark' ? 'bg-slate-950 border-slate-800 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'} border rounded-xl p-2.5 text-center text-lg font-mono font-black tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500`}
+                  onChange={(e) => setForgotOtp(e.target.value)}
+                  placeholder="Cole o código (oobCode) ou o link completo do e-mail"
+                  className={`w-full ${activeTheme === 'theme-dark' ? 'bg-slate-950 border-slate-800 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'} border rounded-xl p-2.5 text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500`}
                 />
               </div>
 
@@ -2209,7 +2248,9 @@ export default function App() {
             </form>
           </div>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(forgotModal, document.body) : forgotModal;
+      })()}
 
       {/* FIRST LOGIN MANDATORY PASSWORD RESET MODAL */}
       {firstLoginResetUser && (
@@ -2254,8 +2295,9 @@ export default function App() {
       )}
 
       {/* ONBOARDING MODAL (POPUP) — FORMULÁRIO DE REGISTO DE INSTITUIÇÃO */}
-      {isOnboardingModalOpen && (
-        <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+      {isOnboardingModalOpen && (() => {
+        const onboardingModal = (
+        <div className="fixed inset-0 z-[999990] overflow-y-auto flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
           <div className="bg-slate-900 text-slate-100 rounded-3xl border border-slate-800 shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in duration-200">
             {/* Modal Header */}
             <div className="p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950 shrink-0">
@@ -2798,7 +2840,9 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(onboardingModal, document.body) : onboardingModal;
+      })()}
 
       {/* VIEW: SUPER ADMIN PANEL (CAMADA 1) */}
       {currentView === 'superadmin' && (
@@ -2875,8 +2919,9 @@ export default function App() {
       )}
 
       {/* Global JavaScript Interceptor Modal Popup */}
-      {jsPopup && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md flex items-center justify-center p-4 z-[9999] animate-fade-in">
+      {jsPopup && (() => {
+        const popupNode = (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md flex items-center justify-center p-4 z-[999995] animate-fade-in">
           <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 relative">
             <button
               type="button"
@@ -2895,7 +2940,7 @@ export default function App() {
                 <span className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full ${
                   jsPopup.type === 'error' ? 'bg-rose-100 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400' : 'bg-amber-100 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
                 }`}>
-                  Aviso de JavaScript
+                  Aviso do Sistema
                 </span>
                 <h3 className="text-sm font-black font-sans mt-0.5">{jsPopup.title}</h3>
               </div>
@@ -2912,7 +2957,9 @@ export default function App() {
             </button>
           </div>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(popupNode, document.body) : popupNode;
+      })()}
 
       {renderCommandMenu()}
 

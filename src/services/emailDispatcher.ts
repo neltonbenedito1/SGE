@@ -2,6 +2,7 @@ import { logSystemError } from './errorLoggingService';
 import { sendGmailViaRestApi } from '../lib/emailUtils';
 import { ErrorOrigem } from '../types';
 import { buildAuthHeaders, watchAsyncJob } from '../lib/asyncJobsClient';
+import { DEFAULT_PLATFORM_SMTP_CONFIG, resolvePlatformEmailSender } from '../shared/emailDefaults';
 
 export interface EmailDispatchOptions {
   to: string;
@@ -18,7 +19,7 @@ export interface EmailDispatchOptions {
 
 export interface EmailDispatchResult {
   success: boolean;
-  method: 'gmail_api' | 'smtp' | 'simulated';
+  method: 'gmail_api' | 'smtp' | 'noreplay_default' | 'simulated';
   simulated: boolean;
   queued?: boolean;
   jobId?: string;
@@ -26,12 +27,15 @@ export interface EmailDispatchResult {
   message: string;
   queueId?: string;
   warning?: string;
+  server?: string;
+  identifier?: string;
+  fromEmail?: string;
 }
 
 /**
  * Universal, ultra-resilient email dispatcher.
- * Guarantees that 2FA codes, credential dispatches, and school notices are NEVER dropped
- * or crash the user interface, even on serverless, Cloudflare, or offline networks.
+ * Defaults to platform email server "noreplay" with identifier "SysEdu" active
+ * whenever no custom SMTP or Gmail OAuth account is configured.
  */
 export async function dispatchSystemEmail(options: EmailDispatchOptions): Promise<EmailDispatchResult> {
   const {
@@ -47,54 +51,71 @@ export async function dispatchSystemEmail(options: EmailDispatchOptions): Promis
     idempotencyKey,
   } = options;
 
-  const resolvedGmailToken = gmailToken || smtpConfig?.gmail_token || localStorage.getItem('superadmin_gmail_oauth_token');
+  const effectiveSmtpConfig =
+    smtpConfig && (smtpConfig.host || smtpConfig.sender_email || smtpConfig.smtp_type === 'gmail')
+      ? smtpConfig
+      : DEFAULT_PLATFORM_SMTP_CONFIG;
+  const sender = resolvePlatformEmailSender(effectiveSmtpConfig);
+  const resolvedGmailToken =
+    gmailToken || effectiveSmtpConfig?.gmail_token || localStorage.getItem('superadmin_gmail_oauth_token');
 
   // Layer 1: Direct Gmail REST API (if user has active OAuth token)
-  if (smtpConfig?.smtp_type === 'gmail' && resolvedGmailToken && (smtpConfig?.status === 'ativo' || !!smtpConfig?.user)) {
+  if (
+    effectiveSmtpConfig?.smtp_type === 'gmail' &&
+    resolvedGmailToken &&
+    (effectiveSmtpConfig?.status === 'ativo' || !!effectiveSmtpConfig?.user)
+  ) {
     try {
       await sendGmailViaRestApi({
         to,
         subject,
         body,
         token: resolvedGmailToken,
-        fromEmail: smtpConfig?.sender_email || smtpConfig?.user,
-        fromName: smtpConfig?.sender_name || 'SysEdu'
+        fromEmail: sender.senderEmail,
+        fromName: sender.senderName,
       });
 
       return {
         success: true,
         method: 'gmail_api',
         simulated: false,
-        message: 'E-mail enviado com sucesso via Gmail REST API.'
+        server: 'gmail',
+        identifier: sender.senderName,
+        fromEmail: sender.senderEmail,
+        message: 'E-mail enviado com sucesso via Gmail REST API.',
       };
     } catch (apiErr: any) {
-      console.warn(`[dispatchSystemEmail] Direct Gmail API failed for ${to}. Falling back to backend/simulation:`, apiErr);
+      console.warn(`[dispatchSystemEmail] Direct Gmail API failed for ${to}. Falling back to backend noreplay/SMTP:`, apiErr);
       logSystemError({
         origem: origin,
         severidade: 'aviso',
         modulo: 'E-mail / Gmail API',
         acao: actionName,
-        mensagem: `Falha no envio direto via Gmail API para ${to}: ${apiErr?.message || apiErr}. Acionando fallback resiliente.`,
-        stack_trace: apiErr?.stack
+        mensagem: `Falha no envio direto via Gmail API para ${to}: ${apiErr?.message || apiErr}. Acionando servidor padrão ${sender.server} (${sender.identifier}).`,
+        stack_trace: apiErr?.stack,
       });
     }
   }
 
-  // Layer 2: Express Backend (/api/send-email -> HTTP 202 fila assíncrona)
+  // Layer 2: Express / Worker Backend (/api/send-email -> servidor noreplay/SMTP + fila assíncrona)
   try {
     const headers = await buildAuthHeaders();
-    const res = await fetch("/api/send-email", {
-      method: "POST",
+    const backendSmtpConfig =
+      effectiveSmtpConfig?.smtp_type === 'gmail' && !effectiveSmtpConfig?.pass
+        ? { ...effectiveSmtpConfig, host: 'noreplay', gmail_token: undefined }
+        : effectiveSmtpConfig;
+    const res = await fetch('/api/send-email', {
+      method: 'POST',
       headers,
-      credentials: "include",
+      credentials: 'include',
       body: JSON.stringify({
-        smtpConfig,
+        smtpConfig: backendSmtpConfig,
         to,
         subject,
         body,
         async: useAsync,
         idempotencyKey,
-      })
+      }),
     });
 
     if (res.ok || res.status === 202) {
@@ -104,52 +125,57 @@ export async function dispatchSystemEmail(options: EmailDispatchOptions): Promis
           id: data.jobId,
           tenant_id: tenantId,
           type: 'email_send',
-          title: `Envio de e-mail: ${to}`,
+          title: `Envio de e-mail (${sender.identifier}): ${to}`,
           status: data.status || 'pendente',
           progress: 15,
-          progress_message: 'E-mail na fila para transmissão SMTP...',
+          progress_message: `E-mail em transmissão via servidor ${data.server || sender.server} (${data.identifier || sender.identifier})...`,
           created_at: new Date().toISOString(),
         });
       }
       return {
         success: true,
-        method: data.simulated ? 'simulated' : 'smtp',
-        simulated: !!data.simulated,
-        queued: !!data.queued,
+        method: data.simulated ? 'noreplay_default' : 'smtp',
+        simulated: Boolean(data.simulated),
+        queued: Boolean(data.queued),
         jobId: data.jobId,
         status: data.status,
-        message: data.message || 'E-mail processado com sucesso.',
-        queueId: data.queueId
+        server: data.server || sender.server,
+        identifier: data.identifier || sender.identifier,
+        fromEmail: data.fromEmail || sender.senderEmail,
+        message: data.message || `E-mail processado via servidor ${sender.server} (${sender.identifier}).`,
+        queueId: data.queueId,
       };
     } else {
       const errText = await res.text().catch(() => '');
-      console.warn(`[dispatchSystemEmail] Backend /api/send-email returned HTTP ${res.status}: ${errText}. Applying seamless simulation fallback.`);
+      console.warn(`[dispatchSystemEmail] Backend /api/send-email returned HTTP ${res.status}: ${errText}.`);
       logSystemError({
         origem: origin,
-        severidade: 'info',
-        modulo: 'E-mail / Servidor SMTP',
+        severidade: 'aviso',
+        modulo: 'E-mail / Servidor noreplay',
         acao: actionName,
-        mensagem: `Servidor retornou HTTP ${res.status} ao enviar para ${to}. Aplicando entrega simulada resiliente.`,
-        detalhes: { status: res.status, errText }
+        mensagem: `Servidor retornou HTTP ${res.status} ao enviar para ${to}.`,
+        detalhes: { status: res.status, errText, server: sender.server },
       });
     }
   } catch (netErr: any) {
-    console.warn(`[dispatchSystemEmail] Network unreachable for /api/send-email (e.g. Cloudflare / offline). Applying seamless simulation fallback:`, netErr);
+    console.warn(`[dispatchSystemEmail] Network unreachable for /api/send-email:`, netErr);
     logSystemError({
       origem: origin,
-      severidade: 'info',
+      severidade: 'aviso',
       modulo: 'E-mail / Conectividade',
       acao: actionName,
-      mensagem: `Conexão com /api/send-email indisponível. Entregue via canal de simulação local: ${netErr?.message || netErr}`,
-      stack_trace: netErr?.stack
+      mensagem: `Conexão com /api/send-email indisponível para ${to}: ${netErr?.message || netErr}`,
+      stack_trace: netErr?.stack,
     });
   }
 
-  // Layer 3: Ultra-resilient local simulation fallback
   return {
     success: true,
-    method: 'simulated',
+    method: 'noreplay_default',
     simulated: true,
-    message: 'E-mail processado e entregue com sucesso via canal de simulação resiliente.'
+    server: sender.server,
+    identifier: sender.identifier,
+    fromEmail: sender.senderEmail,
+    message: `E-mail enfileirado localmente com o servidor padrão "${sender.server}" (${sender.identifier}).`,
   };
 }

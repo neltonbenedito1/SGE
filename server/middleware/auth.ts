@@ -10,6 +10,7 @@ import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
 import { initializeApp as initClientApp, getApps as getClientApps } from 'firebase/app';
 import {
   initializeFirestore as initClientFirestore,
+  getFirestore as getClientFirestoreExisting,
   doc as clientDoc,
   collection as clientCollection,
   getDoc as clientGetDoc,
@@ -96,7 +97,13 @@ function getClientFirestore() {
   if (!clientFirestoreInstance) {
     const cfg = loadAppletConfig();
     const app = getClientApps().length > 0 ? getClientApps()[0]! : initClientApp(cfg);
-    clientFirestoreInstance = initClientFirestore(app, {}, cfg.firestoreDatabaseId);
+    try {
+      clientFirestoreInstance = initClientFirestore(app, {}, cfg.firestoreDatabaseId);
+    } catch {
+      clientFirestoreInstance = cfg.firestoreDatabaseId
+        ? getClientFirestoreExisting(app, cfg.firestoreDatabaseId)
+        : getClientFirestoreExisting(app);
+    }
   }
   return clientFirestoreInstance;
 }
@@ -626,18 +633,88 @@ export async function verifyFirebaseTokenAndResolveUser(idToken: string): Promis
 }
 
 /**
- * Middleware that verifies Firebase ID Token from Authorization Bearer header.
- * Attaches decoded user info (including Firestore-enriched roles) to req.user.
+ * Middleware that verifies Firebase ID Token, Stateless Session Token (st1.*),
+ * or Personal Mobile Access Token (syse_*) from Authorization Bearer / headers.
  */
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<any> {
   const authHeader = req.headers.authorization;
-  let idToken = '';
+  let bearerToken = '';
 
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    idToken = authHeader.split('Bearer ')[1].trim();
+    bearerToken = authHeader.split('Bearer ')[1].trim();
   }
 
-  if (!idToken) {
+  const mobileTokenHeader = typeof req.headers['x-mobile-token'] === 'string'
+    ? req.headers['x-mobile-token'].trim()
+    : '';
+  const candidateMobileToken = bearerToken.startsWith('syse_')
+    ? bearerToken
+    : mobileTokenHeader.startsWith('syse_')
+      ? mobileTokenHeader
+      : '';
+
+  if (candidateMobileToken) {
+    try {
+      const { verifyUserAccessToken } = await import('../services/userAccessTokenService');
+      const verified = await verifyUserAccessToken(candidateMobileToken);
+      if (verified) {
+        req.user = verified.user;
+        enrichRequestContext({
+          tenantId: req.user.tenant_id,
+          userId: req.user.uid,
+          role: req.user.role,
+        });
+        return next();
+      }
+      return res.status(401).json({
+        code: 'invalid_mobile_token',
+        message: 'Token de acesso mobile inválido, revogado ou expirado.',
+        requestId: req.requestId,
+      });
+    } catch (error: any) {
+      if (error?.code === 'auth/user-disabled') {
+        return res.status(403).json({
+          code: 'user_disabled',
+          message: 'Esta conta foi desativada pelo administrador.',
+          requestId: req.requestId,
+        });
+      }
+      return res.status(401).json({
+        code: 'invalid_mobile_token',
+        message: 'Token de acesso mobile inválido ou expirado.',
+        requestId: req.requestId,
+      });
+    }
+  }
+
+  if (bearerToken.startsWith('st1.')) {
+    const session = await getSession(bearerToken);
+    if (session) {
+      req.user = {
+        uid: session.userId,
+        email: session.email,
+        ...(session.nome ? { nome: session.nome } : {}),
+        role: session.role,
+        tenant_id: session.tenantId,
+        must_reset_password: Boolean(session.must_reset_password),
+      };
+      enrichRequestContext({
+        tenantId: req.user.tenant_id,
+        userId: req.user.uid,
+        role: req.user.role,
+      });
+      if (req.user.must_reset_password && !req.path.includes('/password/change') && !req.path.includes('/auth/session/logout')) {
+        return res.status(403).json({
+          code: 'must_reset_password',
+          message: 'Redefinição de senha obrigatória no primeiro acesso antes de prosseguir.',
+          requestId: req.requestId,
+        });
+      }
+      return next();
+    }
+  }
+
+  if (!bearerToken) {
     const sessionId = req.cookies?.sysedu_session_id || (req.headers['x-session-id'] as string);
     if (sessionId) {
       const session = await getSession(sessionId);
@@ -674,7 +751,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   try {
-    req.user = await verifyFirebaseTokenAndResolveUser(idToken);
+    req.user = await verifyFirebaseTokenAndResolveUser(bearerToken);
     enrichRequestContext({
       tenantId: req.user.tenant_id,
       userId: req.user.uid,
@@ -726,7 +803,51 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
  */
 export async function optionalAuth(req: Request, res: Response, next: NextFunction): Promise<any> {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split('Bearer ')[1].trim() : '';
+  const mobileTokenHeader = typeof req.headers['x-mobile-token'] === 'string' ? req.headers['x-mobile-token'].trim() : '';
+  const candidateMobileToken = bearerToken.startsWith('syse_')
+    ? bearerToken
+    : mobileTokenHeader.startsWith('syse_')
+      ? mobileTokenHeader
+      : '';
+
+  if (candidateMobileToken) {
+    try {
+      const { verifyUserAccessToken } = await import('../services/userAccessTokenService');
+      const verified = await verifyUserAccessToken(candidateMobileToken);
+      if (verified) {
+        req.user = verified.user;
+        enrichRequestContext({
+          tenantId: req.user.tenant_id,
+          userId: req.user.uid,
+          role: req.user.role,
+        });
+        return next();
+      }
+    } catch {}
+  }
+
+  if (bearerToken.startsWith('st1.')) {
+    const session = await getSession(bearerToken);
+    if (session) {
+      req.user = {
+        uid: session.userId,
+        email: session.email,
+        ...(session.nome ? { nome: session.nome } : {}),
+        role: (session.role as string) || 'estudante',
+        tenant_id: (session.tenantId as string) || 'default',
+        must_reset_password: Boolean(session.must_reset_password),
+      };
+      enrichRequestContext({
+        tenantId: req.user.tenant_id,
+        userId: req.user.uid,
+        role: req.user.role,
+      });
+      return next();
+    }
+  }
+
+  if (!bearerToken) {
     const sessionId = req.cookies?.sysedu_session_id || (req.headers['x-session-id'] as string);
     if (sessionId) {
       const session = await getSession(sessionId);
@@ -748,15 +869,15 @@ export async function optionalAuth(req: Request, res: Response, next: NextFuncti
     }
     return next();
   }
-  const idToken = authHeader.split('Bearer ')[1].trim();
+
   try {
-    req.user = await verifyFirebaseTokenAndResolveUser(idToken);
+    req.user = await verifyFirebaseTokenAndResolveUser(bearerToken);
     enrichRequestContext({
       tenantId: req.user.tenant_id,
       userId: req.user.uid,
       role: req.user.role,
     });
-  } catch (e) {
+  } catch {
     // Ignore invalid token on optional auth
   }
   next();

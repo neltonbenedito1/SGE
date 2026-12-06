@@ -436,6 +436,11 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
+    // Hashed per-user mobile access tokens (raw tokens are never stored; only SHA-256 token_hash)
+    match /user_access_tokens/{id} {
+      allow read, write: if true;
+    }
+
     // ========================================================================
     // 6. DEFAULT RULE
     // ========================================================================

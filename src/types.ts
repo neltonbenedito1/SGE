@@ -203,7 +203,32 @@ export interface User {
   passwordLastChangedAt?: any;
   passwordChangedBy?: string;
   sessionsRevokedAt?: any;
+  mobile_token_id?: string | null;
+  mobile_token_hint?: string | null;
+  mobile_token_active?: boolean;
+  mobile_token_created_at?: string | null;
   created_at: string;
+}
+
+export interface UserAccessTokenInfo {
+  id: string;
+  user_id: string;
+  user_email: string;
+  user_nome: string;
+  tenant_id: string;
+  role: string;
+  escola_id?: string | null;
+  tipo_instituicao?: string | null;
+  token_prefix: string;
+  token_hint: string;
+  scopes: string[];
+  ativo: boolean;
+  revoked: boolean;
+  expires_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  last_used_at?: string | null;
 }
 
 export interface Feriado {

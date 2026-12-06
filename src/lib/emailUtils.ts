@@ -267,7 +267,7 @@ export async function sendGmailViaRestApi(options: {
 }) {
   const { to, subject, body, token, fromName, fromEmail } = options;
   const raw = createGmailRawPayload({
-    fromEmail: fromEmail || 'noreply@sysedu.mz',
+    fromEmail: fromEmail || 'noreplay@sysedu.edu.mz',
     fromName: fromName || 'SysEdu',
     to,
     subject,

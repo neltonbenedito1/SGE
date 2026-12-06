@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { initializeApp, getApps } from "firebase/app";
+import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { 
   initializeFirestore,
+  getFirestore,
   memoryLocalCache,
   setLogLevel,
   collection, 
@@ -31,17 +32,24 @@ const firebaseConfig = {
   appId: configData.appId
 };
 
-const app = initializeApp(firebaseConfig);
+const existingDefaultApp = getApps().find((a) => a.name === '[DEFAULT]');
+const app = existingDefaultApp ? getApp('[DEFAULT]') : initializeApp(firebaseConfig);
 const firestoreDbId = (configData as any).firestoreDatabaseId || undefined;
 
-export const db = initializeFirestore(
-  app,
-  {
-    experimentalAutoDetectLongPolling: true,
-    localCache: memoryLocalCache()
-  },
-  firestoreDbId
-);
+let resolvedDb;
+try {
+  resolvedDb = initializeFirestore(
+    app,
+    {
+      experimentalAutoDetectLongPolling: true,
+      localCache: memoryLocalCache()
+    },
+    firestoreDbId
+  );
+} catch {
+  resolvedDb = firestoreDbId ? getFirestore(app, firestoreDbId) : getFirestore(app);
+}
+export const db = resolvedDb;
 
 export const auth = getAuth(app);
 
@@ -89,6 +97,21 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     operationType,
     path,
   };
+  if (typeof window !== 'undefined' && path !== 'logs_erros') {
+    import('./globalErrorHandler')
+      .then(({ reportSystemError }) => {
+        reportSystemError(error, {
+          origem: 'sistema',
+          modulo: 'Firestore',
+          acao: `${operationType} ${path || ''}`.trim(),
+          tenantId: auth.currentUser?.tenantId || undefined,
+          userId: auth.currentUser?.uid || undefined,
+          userEmail: auth.currentUser?.email || undefined,
+          silent: true,
+        });
+      })
+      .catch(() => {});
+  }
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }

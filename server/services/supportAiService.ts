@@ -2642,6 +2642,9 @@ export async function runSupportAiForTicket(params: {
         sendEmail: async ({ to, subject, body }) => {
           await db.collection('email_queue').add({
             to,
+            from: '"SysEdu" <noreplay@sysedu.edu.mz>',
+            server: 'noreplay',
+            identifier: 'SysEdu',
             subject,
             text: body,
             ticket_id: ticket.id,
@@ -2649,7 +2652,7 @@ export async function runSupportAiForTicket(params: {
             status: 'pending',
             created_at: new Date().toISOString(),
           });
-          return { dispatched: true, channel: 'email_queue' };
+          return { dispatched: true, channel: 'email_queue', server: 'noreplay', identifier: 'SysEdu' };
         },
       },
     });

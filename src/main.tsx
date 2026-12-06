@@ -3,7 +3,10 @@ import { createRoot } from 'react-dom/client';
 import './i18n'; // Initialize i18next before rendering the app
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { initGlobalErrorListeners } from './services/errorLoggingService';
 import './index.css';
+
+initGlobalErrorListeners();
 
 const rootElement = document.getElementById('root');
 

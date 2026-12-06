@@ -127,6 +127,19 @@ export async function fetchWithRetry(
       }
 
       if (!shouldRetryStatus(res.status) || attempt === maxRetries) {
+        if (res.status >= 500) {
+          const urlLabel = typeof input === 'string' ? input : input instanceof URL ? input.pathname : 'API';
+          import('./globalErrorHandler')
+            .then(({ reportSystemError }) => {
+              reportSystemError({ status: res.status, message: `HTTP ${res.status} em ${urlLabel}` }, {
+                origem: 'api',
+                modulo: 'Rede / API',
+                acao: urlLabel,
+                silent: true,
+              });
+            })
+            .catch(() => {});
+        }
         return res;
       }
 
@@ -145,6 +158,19 @@ export async function fetchWithRetry(
       lastError = err;
 
       if (externalSignal?.aborted || !isAbortOrNetworkError(err) || attempt === maxRetries) {
+        if (!externalSignal?.aborted) {
+          const urlLabel = typeof input === 'string' ? input : input instanceof URL ? input.pathname : 'API';
+          import('./globalErrorHandler')
+            .then(({ reportSystemError }) => {
+              reportSystemError(err, {
+                origem: 'api',
+                modulo: 'Rede / API',
+                acao: urlLabel,
+                silent: true,
+              });
+            })
+            .catch(() => {});
+        }
         throw err;
       }
 

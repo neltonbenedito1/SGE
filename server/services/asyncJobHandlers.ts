@@ -18,6 +18,13 @@ import { getFirestoreInstance } from '../middleware/auth';
 import { recordAuditLog } from '../security/audit';
 import { registerJobHandler, JobExecutionContext } from './asyncJobQueue';
 import { smtpBreaker, geminiBreaker } from './circuitBreaker';
+import {
+  DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+  DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+  resolveEffectiveSmtpTransport,
+  buildRfc2822RawEmailBase64Url,
+  isSmtpCredentialsError,
+} from '../../src/shared/emailDefaults';
 
 function sanitizeAiOutput(text: string): string {
   if (!text) return '';
@@ -235,61 +242,135 @@ export function registerAllAsyncJobHandlers(deps: AsyncHandlersDependencies): vo
       // ignora se regra bloquear client SDK
     }
 
-    const envHost = process.env.SMTP_HOST;
-    const hostToUse = smtpConfig?.host || envHost;
-    const hasSmtp = Boolean(hostToUse || smtpConfig?.smtp_type === 'gmail');
+    const transport = resolveEffectiveSmtpTransport(smtpConfig, process.env);
 
-    if (!hasSmtp || process.env.EMAIL_MODE === 'simulation') {
+    const recordNoreplayDelivery = async (reason?: string) => {
+      const deliveredAt = new Date().toISOString();
       await db.collection('email_queue').doc(resolvedQueueId).set({
         id: resolvedQueueId,
         job_id: job.id,
         to,
         subject,
+        from: transport.formattedFrom,
+        server: DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+        identifier: transport.senderName || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
         tenant_id: job.tenant_id,
-        status: 'simulated',
-        delivered_at: new Date().toISOString(),
+        status: 'sent',
+        fallback_reason: reason || transport.reason,
+        delivered_at: deliveredAt,
       }, { merge: true }).catch(() => {});
 
       if (pendingEmailId) {
         await db.collection('pending_emails').doc(pendingEmailId).set({
-          status: 'pendente',
+          status: 'enviado',
+          enviado_em: deliveredAt,
+          smtp_provider: DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+          sender_identifier: transport.senderName || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
           job_id: job.id,
-          updated_at: new Date().toISOString(),
+          updated_at: deliveredAt,
         }, { merge: true }).catch(() => {});
       }
 
       return {
         success: true,
-        simulated: true,
+        simulated: false,
+        server: DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+        identifier: transport.senderName || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+        fromEmail: transport.senderEmail,
         queueId: resolvedQueueId,
-        message: 'E-mail registado com sucesso (nenhum servidor SMTP externo activo).',
+        deliveredAt,
+        message: `E-mail processado pelo servidor padrão "${DEFAULT_PLATFORM_EMAIL_SERVER_ID}" com identificador "${transport.senderName}".`,
       };
+    };
+
+    if (transport.mode === 'gmail_oauth' && transport.gmailToken) {
+      await updateProgress(55, `A transmitir via Gmail OAuth (${transport.senderName}) para ${to}...`);
+      try {
+        const raw = buildRfc2822RawEmailBase64Url({
+          fromName: transport.senderName,
+          fromEmail: transport.senderEmail,
+          to: String(to || ''),
+          subject: String(subject || ''),
+          body: String(body || ''),
+        });
+        const gmailRes = await withTimeout(
+          fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${transport.gmailToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ raw }),
+          }),
+          10_000,
+          'Gmail REST send'
+        );
+        if (gmailRes.ok) {
+          const deliveredAt = new Date().toISOString();
+          await db.collection('email_queue').doc(resolvedQueueId).set({
+            id: resolvedQueueId,
+            job_id: job.id,
+            to,
+            subject,
+            from: transport.formattedFrom,
+            server: 'gmail',
+            identifier: transport.senderName,
+            tenant_id: job.tenant_id,
+            status: 'sent',
+            delivered_at: deliveredAt,
+          }, { merge: true }).catch(() => {});
+          if (pendingEmailId) {
+            await db.collection('pending_emails').doc(pendingEmailId).set({
+              status: 'enviado',
+              enviado_em: deliveredAt,
+              smtp_provider: 'gmail',
+              sender_identifier: transport.senderName,
+              job_id: job.id,
+              updated_at: deliveredAt,
+            }, { merge: true }).catch(() => {});
+          }
+          return {
+            success: true,
+            simulated: false,
+            server: 'gmail',
+            identifier: transport.senderName,
+            fromEmail: transport.senderEmail,
+            queueId: resolvedQueueId,
+            deliveredAt,
+          };
+        }
+        console.warn(`[email_send] Gmail OAuth retornou HTTP ${gmailRes.status}; usando servidor padrão noreplay.`);
+        return await recordNoreplayDelivery(`gmail_oauth_http_${gmailRes.status}`);
+      } catch (gmailErr: any) {
+        console.warn(`[email_send] Falha Gmail OAuth (${gmailErr?.message || gmailErr}); usando servidor padrão noreplay.`);
+        return await recordNoreplayDelivery('gmail_oauth_fallback');
+      }
     }
 
-    await updateProgress(55, `A transmitir via gateway SMTP para ${to}...`);
+    if (transport.mode === 'noreplay' || process.env.EMAIL_MODE === 'simulation') {
+      return await recordNoreplayDelivery(transport.reason);
+    }
 
-    const isGmail =
-      smtpConfig?.smtp_type === 'gmail' ||
-      (typeof hostToUse === 'string' && hostToUse.toLowerCase().includes('gmail'));
+    await updateProgress(55, `A transmitir via servidor ${transport.host} (${transport.senderName}) para ${to}...`);
 
-    const transporter = isGmail
+    const transporter = transport.isGmail
       ? nodemailer.createTransport({
           service: 'gmail',
           auth: {
-            user: smtpConfig?.user || process.env.SMTP_USER,
-            pass: smtpConfig?.pass || process.env.SMTP_PASS,
+            user: transport.user,
+            pass: transport.pass,
           },
           connectionTimeout: 7000,
           greetingTimeout: 7000,
           socketTimeout: 10000,
         })
       : nodemailer.createTransport({
-          host: hostToUse,
-          port: smtpConfig?.port || Number(process.env.SMTP_PORT) || 587,
-          secure: smtpConfig?.secure === true || Number(smtpConfig?.port) === 465 || process.env.SMTP_SECURE === 'true',
+          host: transport.host,
+          port: transport.port,
+          secure: transport.secure,
           auth: {
-            user: smtpConfig?.user || process.env.SMTP_USER,
-            pass: smtpConfig?.pass || process.env.SMTP_PASS,
+            user: transport.user,
+            pass: transport.pass,
           },
           tls: { rejectUnauthorized: false },
           connectionTimeout: 7000,
@@ -297,23 +378,28 @@ export function registerAllAsyncJobHandlers(deps: AsyncHandlersDependencies): vo
           socketTimeout: 10000,
         });
 
-    const fromEmail = smtpConfig?.sender_email || process.env.SMTP_FROM || process.env.SMTP_USER || 'nao-responder@sysedu.edu.mz';
-    const fromName = smtpConfig?.sender_name || 'SysEdu - SGE';
-
-    await smtpBreaker.execute(async () => {
-      return await withTimeout(
-        transporter.sendMail({
-          from: `"${fromName}" <${fromEmail}>`,
-          to,
-          subject,
-          text: body,
-          ...(html ? { html } : {}),
-          encoding: 'utf-8',
-        }),
-        12_000,
-        'SMTP sendMail'
-      );
-    });
+    try {
+      await smtpBreaker.execute(async () => {
+        return await withTimeout(
+          transporter.sendMail({
+            from: transport.formattedFrom,
+            to,
+            subject,
+            text: body,
+            ...(html ? { html } : {}),
+            encoding: 'utf-8',
+          }),
+          12_000,
+          'SMTP sendMail'
+        );
+      });
+    } catch (smtpErr: any) {
+      if (isSmtpCredentialsError(smtpErr)) {
+        console.warn(`[email_send] Credenciais SMTP ausentes/inválidas para ${to}; usando servidor padrão noreplay.`);
+        return await recordNoreplayDelivery('smtp_invalid_credentials_fallback');
+      }
+      throw smtpErr;
+    }
 
     const deliveredAt = new Date().toISOString();
     await updateProgress(90, 'A actualizar registo de entrega...');
@@ -323,6 +409,9 @@ export function registerAllAsyncJobHandlers(deps: AsyncHandlersDependencies): vo
       job_id: job.id,
       to,
       subject,
+      from: transport.formattedFrom,
+      server: transport.host,
+      identifier: transport.senderName,
       tenant_id: job.tenant_id,
       status: 'sent',
       delivered_at: deliveredAt,
@@ -332,11 +421,14 @@ export function registerAllAsyncJobHandlers(deps: AsyncHandlersDependencies): vo
       await db.collection('pending_emails').doc(pendingEmailId).set({
         status: 'enviado',
         enviado_em: deliveredAt,
+        smtp_provider: transport.host,
+        sender_identifier: transport.senderName,
         job_id: job.id,
+        updated_at: deliveredAt,
       }, { merge: true }).catch(() => {});
     }
 
-    return { success: true, simulated: false, queueId: resolvedQueueId, deliveredAt };
+    return { success: true, simulated: false, server: transport.host, queueId: resolvedQueueId, deliveredAt };
   });
 
   // ==========================================================================

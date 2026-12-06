@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
+import { createPortal } from 'react-dom';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { ModuleSkeleton } from './Skeletons';
@@ -95,10 +96,13 @@ import { DEFAULT_INTERVALOS, DEFAULT_CATEGORIES, SYSTEM_MODULES } from '../confi
 import { DEFAULT_SYSTEM_FORMS, CORE_NATIVE_FORM_FIELD_IDS } from '../config/customFormDefaults';
 import { generateStudentQrPayload, generateQrDataUrl } from '../utils/qrCodeHelper';
 import { EmailTemplates, createMimeMessage, createGmailRawPayload } from '../lib/emailUtils';
+import { DEFAULT_PLATFORM_SMTP_CONFIG, resolvePlatformEmailSender } from '../shared/emailDefaults';
+import { dispatchSystemEmail } from '../services/emailDispatcher';
 import { escapeHtml } from '../lib/sanitize';
 const DocenteFormModal = lazyWithRetry(() => import('./DocenteFormModal'), 'docente-form-modal');
 const ProcessoIndividualModule = lazyWithRetry(() => import('./ProcessoIndividualModule'), 'processo-individual-module');
 const AsyncJobsPanel = lazyWithRetry(() => import('./AsyncJobsPanel').then(m => ({ default: m.AsyncJobsPanel })), 'async-jobs-panel');
+import { MobileAccessTokenModal } from './MobileAccessTokenModal';
 import { generateCompliantPassword } from '../shared/passwordPolicy';
 import { validateClassSchoolAssociation, getTerminology, getTerm } from '../lib/terminology';
 import { 
@@ -186,7 +190,8 @@ import {
   CheckSquare,
   PauseCircle,
   BookOpenCheck,
-  HelpCircle
+  HelpCircle,
+  Smartphone
 } from 'lucide-react';
 const SchoolMap = lazyWithRetry(() => import('./SchoolMap').then(m => ({ default: m.SchoolMap })), 'school-map');
 const AnalyticsModule = lazyWithRetry(() => import('./AnalyticsModule').then(m => ({ default: m.AnalyticsModule })), 'analytics-module');
@@ -1202,6 +1207,18 @@ export default function TenantPortal({
   const [tenantSmtpConfig, setTenantSmtpConfig] = useState<SmtpConfig | null>(null);
   const [smtpWarningMsg, setSmtpWarningMsg] = useState<string>('');
   const [pendingEmails, setPendingEmails] = useState<any[]>([]);
+  const [isMobileTokenModalOpen, setIsMobileTokenModalOpen] = useState(false);
+  const [mobileTokenTargetUser, setMobileTokenTargetUser] = useState<{
+    id: string;
+    nome: string;
+    email: string;
+    role?: string;
+    tenantId?: string;
+    escolaId?: string | null;
+    tokenHint?: string | null;
+    tokenActive?: boolean;
+  } | null>(null);
+  const [isProvisioningMobileTokens, setIsProvisioningMobileTokens] = useState(false);
 
   // Deactivate student modal state
   const [isDeactivateModalOpen, setIsDeactivateModalOpen] = useState(false);
@@ -5063,10 +5080,20 @@ export default function TenantPortal({
           ttlMs: CACHE_TTLS.GLOBAL_SMTP,
           forceRefresh,
           fetcher: async () => {
+            const globalDoc = await getDoc(doc(db, 'smtp_configs', 'system_global')).catch(() => null);
+            if (globalDoc && globalDoc.exists()) {
+              const data = globalDoc.data() as SmtpConfig;
+              if (data.status === 'ativo' || data.host || data.sender_email) {
+                return { ...DEFAULT_PLATFORM_SMTP_CONFIG, ...data, id: globalDoc.id } as SmtpConfig;
+              }
+            }
             const snap = await getDocs(query(collection(db, 'smtp_configs'), where('tenant_id', '==', 'fallback'), limit(5)));
-            return !snap.empty ? { ...(snap.docs[0].data() as SmtpConfig), id: snap.docs[0].id } : null;
+            if (!snap.empty) {
+              return { ...DEFAULT_PLATFORM_SMTP_CONFIG, ...(snap.docs[0].data() as SmtpConfig), id: snap.docs[0].id } as SmtpConfig;
+            }
+            return { ...DEFAULT_PLATFORM_SMTP_CONFIG } as SmtpConfig;
           },
-        }).catch(() => null),
+        }).catch(() => ({ ...DEFAULT_PLATFORM_SMTP_CONFIG } as SmtpConfig)),
         safeQuery(getDocs(query(collection(db, 'smtp_configs'), where('tenant_id', '==', currentTenantId), limit(10)))),
         safeQuery(getDocs(query(collection(db, 'pending_emails'), where('tenant_id', '==', currentTenantId), limit(100)))),
         safeQuery(getDocs(query(collection(db, 'importacoes_pendentes'), ...qParams, limit(100)))),
@@ -5569,57 +5596,55 @@ export default function TenantPortal({
     }
   };
 
-  // Queue or send emails helper (Rule 6.1 & 6.2)
+  // Queue or send emails helper (usa servidor padrão ativo "noreplay" com identificador "SysEdu" quando nenhum SMTP próprio está ativo)
   async function queueOrSendEmail(to: string, subject: string, body: string) {
-    const activeSmtp = (tenantSmtpConfig && tenantSmtpConfig.status === 'ativo') ? tenantSmtpConfig : (globalSmtpConfig && globalSmtpConfig.status === 'ativo' ? globalSmtpConfig : null);
-    
-    const emailDoc = {
-      tenant_id: currentTenantId,
-      to,
-      subject,
-      body,
-      status: activeSmtp ? 'enviado' : 'pendente',
-      created_at: new Date().toISOString(),
-      enviado_em: activeSmtp ? new Date().toISOString() : null,
-      smtp_provider: activeSmtp ? (activeSmtp.tenant_id === 'fallback' ? 'fallback' : 'tenant') : 'nenhum'
-    };
+    const activeSmtp = (tenantSmtpConfig && tenantSmtpConfig.status === 'ativo')
+      ? tenantSmtpConfig
+      : (globalSmtpConfig && globalSmtpConfig.status === 'ativo'
+        ? globalSmtpConfig
+        : ({ ...DEFAULT_PLATFORM_SMTP_CONFIG } as SmtpConfig));
+
+    const sender = resolvePlatformEmailSender(activeSmtp);
 
     try {
+      const dispatchRes = await dispatchSystemEmail({
+        to,
+        subject,
+        body,
+        tenantId: currentTenantId,
+        smtpConfig: activeSmtp,
+      });
+
+      const emailDoc = {
+        tenant_id: currentTenantId,
+        to,
+        from: sender.formattedFrom,
+        server: sender.server,
+        identifier: sender.identifier,
+        subject,
+        body,
+        status: dispatchRes.success ? 'enviado' : 'pendente',
+        created_at: new Date().toISOString(),
+        enviado_em: dispatchRes.success ? new Date().toISOString() : null,
+        smtp_provider: activeSmtp.id === 'system_global' || sender.isDefaultNoreplay
+          ? 'noreplay'
+          : (activeSmtp.tenant_id === 'fallback' ? 'fallback' : 'tenant'),
+      };
+
       await addDoc(collection(db, 'pending_emails'), emailDoc);
-      
-      if (!activeSmtp) {
-        // Create notification for Super Admin
-        await addDoc(collection(db, 'notificacoes'), {
-          destinatario_id: 'super_admin',
-          titulo: 'Alerta: Falha de Envio SMTP (Fila Pendente)',
-          mensagem: `A instituição "${tenant?.nome || 'Tenant'}" tentou enviar um e-mail para ${to} ("${subject}"), mas nenhum servidor SMTP ativo foi encontrado. O e-mail foi retido na fila pendente.`,
-          tipo: 'alerta',
-          lido: false,
-          created_at: new Date().toISOString()
-        });
 
-        // Also add local in-app notification for the tenant admin
-        await addDoc(collection(db, 'notificacoes'), {
-          destinatario_id: currentTenantId,
-          titulo: 'Notificação de E-mail Pendente (Sem SMTP)',
-          mensagem: `O e-mail para ${to} com o assunto "${subject}" foi adicionado à fila pendente pois não há um servidor SMTP ativo configurado.`,
-          tipo: 'alerta',
-          lido: false,
-          created_at: new Date().toISOString()
-        });
+      await addDoc(collection(db, 'received_emails'), {
+        to,
+        from: sender.formattedFrom,
+        server: sender.server,
+        identifier: sender.identifier,
+        subject,
+        body: body + `\n\n[Transmitido via ${sender.server} (${sender.identifier})]`,
+        date: new Date().toLocaleTimeString('pt-PT'),
+        created_at: new Date().toISOString()
+      });
 
-        setSmtpWarningMsg(`O e-mail para ${to} está pendente na fila porque não há servidor SMTP configurado.`);
-      } else {
-        // If SMTP is active, we simulate transmission and add it to the received emails list
-        await addDoc(collection(db, 'received_emails'), {
-          to,
-          subject,
-          body: body + `\n\n[Transmitido via SMTP: ${activeSmtp.host}]`,
-          date: new Date().toLocaleTimeString('pt-BR'),
-          created_at: new Date().toISOString()
-        });
-      }
-      
+      setSmtpWarningMsg('');
       loadTenantContext();
     } catch (err) {
       console.error("Error queueing or sending email:", err);
@@ -5667,7 +5692,11 @@ export default function TenantPortal({
 
   // Processa fila de e-mails apenas quando existem e-mails pendentes (sem polling em repouso)
   useEffect(() => {
-    const activeSmtp = (tenantSmtpConfig && tenantSmtpConfig.status === 'ativo') ? tenantSmtpConfig : (globalSmtpConfig && globalSmtpConfig.status === 'ativo' ? globalSmtpConfig : null);
+    const activeSmtp = (tenantSmtpConfig && tenantSmtpConfig.status === 'ativo')
+      ? tenantSmtpConfig
+      : (globalSmtpConfig && globalSmtpConfig.status === 'ativo'
+        ? globalSmtpConfig
+        : ({ ...DEFAULT_PLATFORM_SMTP_CONFIG } as SmtpConfig));
     const hasPendingEmails = pendingEmails.some(e => e.status === 'pendente');
     if (!activeSmtp || !hasPendingEmails) return;
 
@@ -5678,21 +5707,35 @@ export default function TenantPortal({
       const pending = pendingEmails.filter(e => e.status === 'pendente');
       if (pending.length === 0) return;
 
-      console.log(`[Queue Tenant] Encontrados ${pending.length} e-mails pendentes para enviar via SMTP ativo.`);
+      const sender = resolvePlatformEmailSender(activeSmtp);
+      console.log(`[Queue Tenant] Encontrados ${pending.length} e-mails pendentes para enviar via ${sender.server} (${sender.identifier}).`);
       for (const email of pending) {
         if (isFirestoreQuotaExhausted()) break;
         try {
+          await dispatchSystemEmail({
+            to: email.to,
+            subject: email.subject,
+            body: email.body,
+            tenantId: currentTenantId,
+            smtpConfig: activeSmtp,
+          });
+
           await updateDoc(doc(db, 'pending_emails', email.id), {
             status: 'enviado',
             enviado_em: new Date().toISOString(),
-            smtp_provider: activeSmtp.tenant_id === 'fallback' ? 'fallback' : 'tenant'
+            server: sender.server,
+            identifier: sender.identifier,
+            smtp_provider: sender.isDefaultNoreplay ? 'noreplay' : (activeSmtp.tenant_id === 'fallback' ? 'fallback' : 'tenant')
           });
 
           await addDoc(collection(db, 'received_emails'), {
             to: email.to,
+            from: sender.formattedFrom,
+            server: sender.server,
+            identifier: sender.identifier,
             subject: email.subject,
-            body: email.body + `\n\n[Transmitido via SMTP ativo: ${activeSmtp.host}]`,
-            date: new Date().toLocaleTimeString('pt-BR'),
+            body: email.body + `\n\n[Transmitido via ${sender.server} (${sender.identifier})]`,
+            date: new Date().toLocaleTimeString('pt-PT'),
             created_at: new Date().toISOString()
           });
 
@@ -8717,6 +8760,26 @@ export default function TenantPortal({
           if (cleanedUserEmail) {
             await registerUserInFirebaseAuth(cleanedUserEmail, userPwd);
           }
+          void (async () => {
+            try {
+              const idToken = await import('../lib/firebase').then(m => m.auth.currentUser?.getIdToken()).catch(() => '');
+              await fetch(`/api/mobile/tokens/users/${encodeURIComponent(userGenId)}/generate`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                },
+                credentials: 'include',
+                body: JSON.stringify({
+                  email: cleanedUserEmail,
+                  nome: userForm.nome,
+                  role: userForm.tipo,
+                  tenantId: currentTenantId,
+                  onlyIfMissing: true,
+                }),
+              });
+            } catch {}
+          })();
           setTenantUsers((prev: any) => dedupeById([...prev, newUser]));
           try {
             window.dispatchEvent(new CustomEvent('sysedu:permissions_updated', { detail: { userId: userGenId } }));
@@ -9307,23 +9370,49 @@ export default function TenantPortal({
           )}
           
           {isExpanded ? (
-            <button
-              type="button"
-              onClick={() => setIsCookiePolicyOpen(true)}
-              className="w-full bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-slate-200 py-1.5 px-3 rounded-xl font-bold text-center text-[10px] transition-colors cursor-pointer flex items-center justify-center gap-1.5 shrink-0 border border-slate-800"
-              title="Abrir Política de Cookies e Privacidade"
-            >
-              <UserIcon className="w-3.5 h-3.5 text-indigo-400" /> Cookies & Privacidade
-            </button>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileTokenTargetUser(null);
+                  setIsMobileTokenModalOpen(true);
+                }}
+                className="w-full bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-200 py-1.5 px-3 rounded-xl font-bold text-center text-[10px] transition-colors cursor-pointer flex items-center justify-center gap-1.5 shrink-0 border border-indigo-800/60"
+                title="Gerar ou copiar Token de Acesso ao Aplicativo Mobile"
+              >
+                <Smartphone className="w-3.5 h-3.5 text-indigo-400" /> Token App Mobile
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCookiePolicyOpen(true)}
+                className="w-full bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-slate-200 py-1.5 px-3 rounded-xl font-bold text-center text-[10px] transition-colors cursor-pointer flex items-center justify-center gap-1.5 shrink-0 border border-slate-800"
+                title="Abrir Política de Cookies e Privacidade"
+              >
+                <UserIcon className="w-3.5 h-3.5 text-indigo-400" /> Cookies & Privacidade
+              </button>
+            </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => setIsCookiePolicyOpen(true)}
-              className="p-2 bg-slate-900/80 hover:bg-slate-800 text-indigo-400 rounded-xl transition-colors cursor-pointer shrink-0 border border-slate-800"
-              title="Política de Cookies"
-            >
-              <UserIcon className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileTokenTargetUser(null);
+                  setIsMobileTokenModalOpen(true);
+                }}
+                className="p-2 bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-300 rounded-xl transition-colors cursor-pointer shrink-0 border border-indigo-800/60"
+                title="Token App Mobile"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCookiePolicyOpen(true)}
+                className="p-2 bg-slate-900/80 hover:bg-slate-800 text-indigo-400 rounded-xl transition-colors cursor-pointer shrink-0 border border-slate-800"
+                title="Política de Cookies"
+              >
+                <UserIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
           )}
 
           {onLogout && (
@@ -17196,6 +17285,41 @@ export default function TenantPortal({
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
+                        type="button"
+                        onClick={async () => {
+                          setIsProvisioningMobileTokens(true);
+                          try {
+                            const idToken = await import('../lib/firebase').then(m => m.auth.currentUser?.getIdToken()).catch(() => '');
+                            const res = await fetch('/api/mobile/tokens/provision-all', {
+                              method: 'POST',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                              },
+                              credentials: 'include',
+                              body: JSON.stringify({ tenantId: currentTenantId }),
+                            });
+                            const data = await res.json().catch(() => ({}));
+                            if (!res.ok) throw new Error(data.error || 'Erro ao gerar tokens mobile.');
+                            showSystemNotification(
+                              `Tokens mobile verificados: ${data.newlyCreated ?? 0} novo(s) criado(s), ${data.alreadyActive ?? 0} já ativo(s).`,
+                              'sucesso'
+                            );
+                            loadTenantContext(true);
+                          } catch (err: any) {
+                            showSystemNotification(err?.message || 'Falha ao provisionar tokens mobile.', 'erro');
+                          } finally {
+                            setIsProvisioningMobileTokens(false);
+                          }
+                        }}
+                        disabled={isProvisioningMobileTokens}
+                        className="bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-xs py-2 px-3.5 rounded-lg flex items-center gap-1.5 cursor-pointer shadow-sm transition-all"
+                      >
+                        <Smartphone className="w-3.5 h-3.5 text-indigo-400" />
+                        {isProvisioningMobileTokens ? 'Gerando Tokens...' : 'Gerar Tokens Mobile'}
+                      </button>
+
+                      <button
                         onClick={handleSyncAllUsersToFirebase}
                         disabled={isSyncingAuth}
                         className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs py-2 px-3.5 rounded-lg flex items-center gap-1.5 cursor-pointer shadow-sm transition-all"
@@ -17559,6 +17683,31 @@ export default function TenantPortal({
                                         <div className="flex items-center justify-end gap-1.5">
                                           {hasPermission('utilizadores', 'editar') && (
                                             <>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setMobileTokenTargetUser({
+                                                    id: (u as any).uid || u.id,
+                                                    nome: u.nome || u.email,
+                                                    email: u.email,
+                                                    role: u.tipo,
+                                                    tenantId: u.tenant_id || currentTenantId,
+                                                    escolaId: u.escola_id || null,
+                                                    tokenHint: (u as any).mobile_token_hint || null,
+                                                    tokenActive: Boolean((u as any).mobile_token_active),
+                                                  });
+                                                  setIsMobileTokenModalOpen(true);
+                                                }}
+                                                className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                                                  (u as any).mobile_token_active
+                                                    ? 'hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400'
+                                                    : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400'
+                                                }`}
+                                                title={(u as any).mobile_token_active ? `Token Mobile Ativo (${(u as any).mobile_token_hint || ''})` : 'Gerar Token de Acesso Mobile'}
+                                              >
+                                                <Smartphone className="w-4 h-4" />
+                                              </button>
+
                                               {/* Redefinir Senha Button (Abre painel lateral deslizante) */}
                                               <button 
                                                 onClick={() => handleOpenResetPasswordDrawer(u)}
@@ -17973,6 +18122,10 @@ export default function TenantPortal({
                         await fetchAndRegisterCountryHolidays(country);
                       }}
                       existingClasses={rawClasses}
+                      onOpenMobileTokenModal={() => {
+                        setMobileTokenTargetUser(null);
+                        setIsMobileTokenModalOpen(true);
+                      }}
                     />
                   </Suspense>
                 </ModuleErrorBoundary>
@@ -23131,14 +23284,14 @@ export default function TenantPortal({
             : resetPasswordTargetUser.tipo === 'financeiro' ? 'Financeiro'
             : resetPasswordTargetUser.tipo);
 
-        return (
+        const drawerMarkup = (
           <div 
             onClick={(e) => {
               if (e.target === e.currentTarget && !resetPasswordLoading) {
                 setIsResetPasswordDrawerOpen(false);
               }
             }}
-            className="fixed inset-0 z-[10050] bg-slate-950/60 backdrop-blur-xs flex justify-end overflow-hidden pointer-events-auto transition-opacity duration-300"
+            className="fixed inset-0 z-[999999] bg-slate-950/60 backdrop-blur-xs flex justify-end overflow-hidden pointer-events-auto transition-opacity duration-300"
           >
             <div className="bg-white dark:bg-slate-900 h-full max-w-md w-full p-6 sm:p-8 shadow-2xl border-l border-slate-200 dark:border-slate-800 overflow-y-auto pointer-events-auto flex flex-col justify-between rounded-l-3xl rounded-r-none animate-in slide-in-from-right duration-300">
               <div className="space-y-6">
@@ -23386,6 +23539,8 @@ export default function TenantPortal({
             </div>
           </div>
         );
+
+        return typeof document !== 'undefined' ? createPortal(drawerMarkup, document.body) : drawerMarkup;
       })()}
 
       {/* MODAL FORMULÁRIO DO DOCENTE (NOVO/EDIÇÃO) */}
@@ -23449,6 +23604,27 @@ export default function TenantPortal({
           <CookiePolicyModal onClose={() => setIsCookiePolicyOpen(false)} />
         </Suspense>
       )}
+
+      <MobileAccessTokenModal
+        isOpen={isMobileTokenModalOpen}
+        onClose={() => {
+          setIsMobileTokenModalOpen(false);
+          setMobileTokenTargetUser(null);
+        }}
+        targetUser={mobileTokenTargetUser}
+        onNotify={showSystemNotification}
+        onTokenChanged={({ userId, tokenHint, tokenActive }) => {
+          if (userId) {
+            setTenantUsers((prev: any[]) =>
+              prev.map((u) =>
+                u.id === userId || u.uid === userId
+                  ? { ...u, mobile_token_hint: tokenHint, mobile_token_active: tokenActive }
+                  : u
+              )
+            );
+          }
+        }}
+      />
 
       <Suspense fallback={null}>
         <AsyncJobsPanel tenantId={currentTenantId} />

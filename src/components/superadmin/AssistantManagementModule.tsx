@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Users,
@@ -2249,12 +2250,13 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
       )}
 
       {/* MODAL: RESET CREDENTIALS */}
-      {credTarget && (
+      {credTarget && (() => {
+        const credModal = (
         <div
           onClick={(e) => {
             if (e.target === e.currentTarget) setCredTarget(null);
           }}
-          className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]"
+          className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4 z-[999999]"
         >
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
@@ -2346,7 +2348,9 @@ export const AssistantManagementModule: React.FC<AssistantManagementModuleProps>
             </form>
           </div>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(credModal, document.body) : credModal;
+      })()}
 
       {/* MODAL: SERVICE HISTORY */}
       {historyTarget && (

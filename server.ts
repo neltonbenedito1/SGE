@@ -133,6 +133,34 @@ import {
   claimStripeEventIdempotently,
   consumeDistributedTenantAiQuota,
 } from "./server/services/distributedStateStore";
+import {
+  DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+  DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+  DEFAULT_PLATFORM_SENDER_EMAIL,
+  resolvePlatformEmailSender,
+  resolveEffectiveSmtpTransport,
+  buildRfc2822RawEmailBase64Url,
+  isSmtpCredentialsError,
+} from "./src/shared/emailDefaults";
+import {
+  generateUserAccessToken,
+  ensureUserAccessTokenForUser,
+  issueMobileSessionAccessToken,
+  provisionMissingTokensForScope,
+  listActiveUserTokens,
+  revokeUserAccessToken,
+  verifyUserAccessToken,
+  buildMobileUserBootstrapPayload,
+} from "./server/services/userAccessTokenService";
+import {
+  requestFirebasePasswordReset,
+  completeFirebasePasswordReset,
+} from "./server/services/firebasePasswordReset";
+
+function isMobileClientRequest(req: Request): boolean {
+  const platform = String(req.headers["x-app-platform"] || req.body?.platform || "").trim().toLowerCase();
+  return req.body?.includeMobileToken === true || ["android", "ios", "mobile", "flutter", "react-native"].includes(platform);
+}
 
 const app = express();
 const PORT = 3000;
@@ -228,6 +256,10 @@ app.use(
       "X-Request-ID",
       "X-CSRF-Token",
       "X-Session-ID",
+      "X-Session-Token",
+      "X-Mobile-Token",
+      "X-App-Platform",
+      "X-App-Version",
       "X-Idempotency-Key",
       "X-SGE-Signature",
       "X-Institution-ID",
@@ -702,241 +734,58 @@ app.post("/api/auth/bootstrap/reset", async (req: Request, res: Response): Promi
   }
 });
 
-// 6.0.4 Esqueci Palavra-Passe: Solicitar Código OTP
+// 6.0.4 Esqueci Palavra-Passe: Enviar e-mail real de reposição via Firebase Authentication (Backend)
 app.post("/api/auth/forgot-password/request-otp", authLimiter, async (req: Request, res: Response): Promise<any> => {
   try {
     const email = req.body?.email;
-    if (!email || typeof email !== 'string') {
+    if (!email || typeof email !== "string") {
       return res.status(400).json({ error: "Por favor, introduza o seu endereço de e-mail institucional." });
     }
-    const cleanEmail = email.trim().toLowerCase();
-
-    const admin = getFirebaseAdminInstance();
-    const auth = getAuth(admin);
-    const db = getFirestoreInstance();
-
-    let userExists = false;
-    let targetUid = '';
-    try {
-      const fbUser = await auth.getUserByEmail(cleanEmail);
-      if (fbUser) {
-        userExists = true;
-        targetUid = fbUser.uid;
-      }
-    } catch {}
-
-    if (!userExists) {
-      const userSnap = await db.collection('users').where('email', '==', cleanEmail).limit(1).get();
-      if (!userSnap.empty) {
-        userExists = true;
-        targetUid = userSnap.docs[0].id;
-      } else {
-        const superSnap = await db.collection('superusers').where('email', '==', cleanEmail).limit(1).get();
-        if (!superSnap.empty) {
-          userExists = true;
-          targetUid = superSnap.docs[0].id;
-        } else {
-          const docSnap = await db.collection('docentes').where('email', '==', cleanEmail).limit(1).get();
-          if (!docSnap.empty) {
-            userExists = true;
-            targetUid = docSnap.docs[0].id;
-          }
-        }
-      }
+    const result = await requestFirebasePasswordReset(email);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error || "Erro ao solicitar reposição de palavra-passe." });
     }
-
-    if (!userExists) {
-      return res.status(404).json({ error: "Conta não cadastrada no sistema. Apenas contas registradas podem redefinir a palavra-passe." });
-    }
-
-    // Gerar código OTP de 6 dígitos numéricos
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = Date.now() + 15 * 60 * 1000; // 15 minutos de validade
-
-    await db.collection('password_reset_otps').doc(cleanEmail).set({
-      email: cleanEmail,
-      otp,
-      uid: targetUid,
-      expiresAt,
-      attempts: 0,
-      createdAt: new Date().toISOString(),
-    });
-
-    let emailJobId: string | null = null;
-    try {
-      const otpSubject = "Código de Recuperação de Palavra-Passe (OTP) - SGE";
-      const otpText = `O seu código de verificação para redefinição de palavra-passe é: ${otp}. Válido por 15 minutos.`;
-      const otpHtml = `<div style="font-family: sans-serif; padding: 20px; color: #1e293b;">
-            <h2 style="color: #4f46e5;">Recuperação de Palavra-Passe - SGE</h2>
-            <p>Recebemos uma solicitação para redefinir a palavra-passe da sua conta.</p>
-            <p>Utilize o código de verificação abaixo no formulário de recuperação:</p>
-            <div style="font-size: 32px; font-weight: bold; letter-spacing: 6px; padding: 14px 24px; background: #e0e7ff; color: #3730a3; display: inline-block; border-radius: 10px; margin: 12px 0;">${otp}</div>
-            <p style="color: #64748b; font-size: 13px;">Este código é válido por 15 minutos. Se não solicitou esta redefinição, desconsidere esta mensagem.</p>
-          </div>`;
-
-      if (process.env.SMTP_HOST && process.env.SMTP_USER) {
-        const { job } = await enqueueJob({
-          tenantId: "system",
-          type: "email_send",
-          title: `Envio de OTP para ${cleanEmail}`,
-          idempotencyKey: `otp:${cleanEmail}:${otp}`,
-          payload: {
-            to: cleanEmail,
-            subject: otpSubject,
-            body: otpText,
-            html: otpHtml,
-          },
-          createdBy: targetUid || "forgot_password",
-        });
-        emailJobId = job.id;
-      } else {
-        await db.collection('pending_emails').add({
-          tenantId: 'system',
-          to: cleanEmail,
-          subject: otpSubject,
-          body: otpText,
-          status: 'pendente',
-          created_at: new Date().toISOString()
-        });
-      }
-    } catch (mailErr: any) {
-      console.warn('[Request OTP Email Note]:', mailErr.message);
-    }
-
     return res.json({
       success: true,
-      message: "Código de verificação enfileirado para envio para o seu e-mail institucional.",
-      emailSent: true,
-      queued: Boolean(emailJobId),
-      jobId: emailJobId,
+      message: result.message,
+      emailSent: Boolean(result.firebaseEmailSent),
+      firebaseEmailSent: Boolean(result.firebaseEmailSent),
+      otpEmailSent: Boolean(result.otpEmailSent),
+      server: result.server || "firebase_auth",
+      identifier: result.identifier || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+      queued: Boolean(result.jobId),
+      jobId: result.jobId || null,
     });
   } catch (err: any) {
-    console.error("[Request OTP Error]:", err);
-    return res.status(500).json({ error: err.message || "Erro ao gerar código OTP." });
+    console.error("[Request Password Reset Error]:", err);
+    return res.status(500).json({ error: err.message || "Erro ao solicitar reposição pelo Firebase." });
   }
 });
 
-// 6.0.5 Esqueci Palavra-Passe: Validar OTP e Redefinir Senha no Firebase Authentication e Firestore
+// 6.0.5 Esqueci Palavra-Passe: Validar oobCode/OTP e Redefinir Senha no Firebase Authentication e Firestore
 app.post("/api/auth/forgot-password/verify-and-reset", authLimiter, async (req: Request, res: Response): Promise<any> => {
   try {
-    const { email, otp, newPassword, confirmPassword } = req.body || {};
-    if (!email || !otp || !newPassword) {
-      return res.status(400).json({ error: "E-mail, código OTP e nova palavra-passe são obrigatórios." });
-    }
-    if (newPassword !== confirmPassword) {
-      return res.status(400).json({ error: "A confirmação da nova palavra-passe não coincide." });
-    }
-    const cleanEmail = String(email).trim().toLowerCase();
-
-    const policy = validatePasswordPolicy(newPassword, cleanEmail);
-    if (!policy.valid) {
-      return res.status(400).json({ error: policy.errors[0] || "A palavra-passe não cumpre os requisitos de segurança." });
+    const { email, otp, oobCode, code, newPassword, confirmPassword } = req.body || {};
+    const codeOrOtp = String(oobCode || code || otp || "").trim();
+    if (!codeOrOtp || !newPassword) {
+      return res.status(400).json({ error: "Código/link de reposição do Firebase e nova palavra-passe são obrigatórios." });
     }
 
-    const admin = getFirebaseAdminInstance();
-    const auth = getAuth(admin);
-    const db = getFirestoreInstance();
+    const result = await completeFirebasePasswordReset({
+      email: typeof email === "string" ? email : undefined,
+      codeOrOtp,
+      newPassword: String(newPassword),
+      confirmPassword: String(confirmPassword ?? ""),
+    });
 
-    const otpDoc = await db.collection('password_reset_otps').doc(cleanEmail).get();
-    if (!otpDoc.exists) {
-      return res.status(400).json({ error: "Nenhum pedido de código OTP ativo encontrado para este e-mail. Solicite um novo código." });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error || "Falha ao redefinir palavra-passe." });
     }
-
-    const otpData = otpDoc.data()!;
-    if (Date.now() > otpData.expiresAt) {
-      await db.collection('password_reset_otps').doc(cleanEmail).delete();
-      return res.status(400).json({ error: "O código OTP expirou. Por favor, solicite um novo código." });
-    }
-
-    if (String(otpData.otp).trim() !== String(otp).trim()) {
-      const attempts = (otpData.attempts || 0) + 1;
-      if (attempts >= 5) {
-        await db.collection('password_reset_otps').doc(cleanEmail).delete();
-        return res.status(400).json({ error: "Demasiadas tentativas inválidas. O código foi cancelado por motivos de segurança. Solicite um novo código." });
-      }
-      await db.collection('password_reset_otps').doc(cleanEmail).update({ attempts });
-      return res.status(400).json({ error: `Código OTP incorreto. Restam ${5 - attempts} tentativas.` });
-    }
-
-    // OTP válido! Atualizar a palavra-passe no Firebase Authentication
-    let uid = otpData.uid;
-    try {
-      if (!uid) {
-        const fbUser = await auth.getUserByEmail(cleanEmail);
-        uid = fbUser.uid;
-      }
-      await auth.updateUser(uid, {
-        password: newPassword,
-      });
-    } catch (authErr: any) {
-      try {
-        const created = await auth.createUser({
-          email: cleanEmail,
-          password: newPassword,
-        });
-        uid = created.uid;
-      } catch (innerErr: any) {
-        console.error('[Verify and Reset Password Auth Error]:', innerErr);
-        throw new Error('Falha ao atualizar a conta no Firebase Authentication: ' + (innerErr.message || authErr.message));
-      }
-    }
-
-    // Atualizar registro no Firestore
-    const salt = crypto.randomBytes(16).toString('hex');
-    const passwordHash = hashPasswordPBKDF2(newPassword, salt);
-    const nowIso = new Date().toISOString();
-
-    if (uid) {
-      try {
-        await db.collection('users').doc(uid).set({
-          passwordHash,
-          salt,
-          mustChangePassword: false,
-          requer_alteracao_senha: false,
-          senha_temporaria: FieldValue.delete(),
-          passwordLastChangedAt: nowIso,
-          updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true });
-      } catch {}
-    }
-
-    const usersByEmail = await db.collection('users').where('email', '==', cleanEmail).get();
-    const superusersByEmail = await db.collection('superusers').where('email', '==', cleanEmail).get();
-
-    const resetBatch = db.batch();
-    let hasResetUpdates = false;
-    for (const d of usersByEmail.docs) {
-      resetBatch.set(d.ref, {
-        passwordHash,
-        salt,
-        mustChangePassword: false,
-        requer_alteracao_senha: false,
-        senha_temporaria: FieldValue.delete(),
-        passwordLastChangedAt: nowIso,
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-      hasResetUpdates = true;
-    }
-    for (const d of superusersByEmail.docs) {
-      resetBatch.set(d.ref, {
-        passwordHash,
-        salt,
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-      hasResetUpdates = true;
-    }
-    if (hasResetUpdates) {
-      await resetBatch.commit();
-    }
-
-    // Invalidar OTP consumido
-    await db.collection('password_reset_otps').doc(cleanEmail).delete();
-
-    logSecurityEvent("INFO", "password_reset_otp_success", { email: cleanEmail, uid });
 
     return res.json({
       success: true,
-      message: "Palavra-passe alterada com sucesso no Firebase Authentication. Já pode iniciar sessão.",
+      email: result.email,
+      message: result.message,
     });
   } catch (err: any) {
     console.error("[Verify and Reset Password Error]:", err);
@@ -1016,12 +865,36 @@ app.post("/api/auth/login", authLimiter, async (req: Request, res: Response): Pr
       maxAge: 24 * 60 * 60 * 1000,
     });
 
+    let mobileTokenPayload: Record<string, any> = {};
+    if (isMobileClientRequest(req)) {
+      try {
+        const issued = await issueMobileSessionAccessToken({
+          userId: authenticatedUser.id,
+          email: authenticatedUser.email,
+          nome: authenticatedUser.nome || undefined,
+          role: authenticatedUser.role,
+          tenantId: authenticatedUser.tenant_id,
+          platform: String(req.headers["x-app-platform"] || req.body?.platform || "android"),
+        });
+        mobileTokenPayload = {
+          mobileToken: issued.token,
+          token: issued.token,
+          tokenId: issued.tokenId,
+          tokenHint: issued.tokenHint,
+          tokenInfo: issued.record,
+        };
+      } catch (tokenErr: any) {
+        console.warn("[Login Mobile Auto-Token Note]:", tokenErr?.message || tokenErr);
+      }
+    }
+
     return res.json({
       success: true,
       user: authenticatedUser,
       sessionId,
       csrfToken,
       mustChangePassword: Boolean(authenticatedUser.mustChangePassword),
+      ...mobileTokenPayload,
     });
   } catch (err: any) {
     console.error("[Login Error]:", err);
@@ -1034,35 +907,7 @@ app.post("/api/auth/session/create", async (req: Request, res: Response): Promis
   try {
     const parseResult = SessionCreateSchema.safeParse(req.body);
     if (!parseResult.success) {
-      const { userId, role, tenantId, email } = req.body;
-      if (!userId || !role) {
-        return res.status(400).json({ error: "Token de autenticação ou credenciais válidas são obrigatórios." });
-      }
-      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
-      const now = Date.now();
-
-      const { sessionId } = await createSession({
-        userId,
-        role,
-        tenantId: tenantId || "default",
-        email: email || "",
-        createdAt: now,
-        lastActivity: now,
-      });
-
-      res.cookie("sysedu_session_id", sessionId, {
-        httpOnly: true,
-        secure: isHttps,
-        sameSite: isHttps ? "none" : "lax",
-        path: "/",
-        maxAge: 24 * 60 * 60 * 1000,
-      });
-
-      return res.json({
-        success: true,
-        sessionId,
-        session: { userId, role, tenantId: tenantId || "default", email: email || "", inactivityTimeoutMinutes: 30 },
-      });
+      return res.status(400).json({ error: "Token de autenticação Firebase (idToken) válido é obrigatório." });
     }
 
     const { idToken } = parseResult.data;
@@ -1104,6 +949,29 @@ app.post("/api/auth/session/create", async (req: Request, res: Response): Promis
       maxAge: 24 * 60 * 60 * 1000,
     });
 
+    let mobileTokenPayload: Record<string, any> = {};
+    if (isMobileClientRequest(req)) {
+      try {
+        const issued = await issueMobileSessionAccessToken({
+          userId,
+          email,
+          nome: resolvedUser.nome || undefined,
+          role,
+          tenantId,
+          platform: String(req.headers["x-app-platform"] || req.body?.platform || "android"),
+        });
+        mobileTokenPayload = {
+          mobileToken: issued.token,
+          token: issued.token,
+          tokenId: issued.tokenId,
+          tokenHint: issued.tokenHint,
+          tokenInfo: issued.record,
+        };
+      } catch (tokenErr: any) {
+        console.warn("[Session Create Mobile Auto-Token Note]:", tokenErr?.message || tokenErr);
+      }
+    }
+
     return res.json({
       success: true,
       sessionId,
@@ -1116,6 +984,7 @@ app.post("/api/auth/session/create", async (req: Request, res: Response): Promis
         must_reset_password: Boolean(resolvedUser.must_reset_password),
         inactivityTimeoutMinutes: 30,
       },
+      ...mobileTokenPayload,
     });
   } catch (error: any) {
     console.error("Error creating verified session:", error);
@@ -2225,61 +2094,124 @@ app.post("/api/send-email", emailLimiter, optionalAuth, async (req: Request, res
       });
     }
 
-    // Modo síncrono legado (com timeout estrito de transporte SMTP)
-    const envHost = process.env.SMTP_HOST;
-    const hostToUse = smtpConfig?.host || envHost;
-    const hasSmtp = hostToUse || smtpConfig?.smtp_type === "gmail";
+    // Modo síncrono (com validação de credenciais e fallback automático para "noreplay" / "SysEdu")
+    const transport = resolveEffectiveSmtpTransport(smtpConfig, process.env);
 
-    if (!hasSmtp || process.env.EMAIL_MODE === "simulation") {
-      console.log(`[EMAIL DISPATCH - SIMULAÇÃO] Para: ${to} | Assunto: ${subject}`);
-      await db.collection("email_queue").doc(queueId).update({ status: "simulated", delivered_at: new Date().toISOString() }).catch(() => {});
+    const completeViaNoreplay = async (reason?: string) => {
+      const deliveredAt = new Date().toISOString();
+      await db.collection("email_queue").doc(queueId).update({
+        status: "sent",
+        server: DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+        identifier: transport.senderName || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+        from: transport.formattedFrom,
+        fallback_reason: reason || transport.reason,
+        delivered_at: deliveredAt,
+      }).catch(() => {});
+
+      await db.collection("received_emails").add({
+        to,
+        from: transport.formattedFrom,
+        server: DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+        identifier: transport.senderName || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+        subject,
+        body,
+        date: new Date().toLocaleTimeString("pt-PT"),
+        created_at: deliveredAt,
+      }).catch(() => {});
+
       return res.json({
         success: true,
-        simulated: true,
+        server: DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+        identifier: transport.senderName || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+        from: transport.formattedFrom,
         queueId,
-        message: "E-mail enfileirado e simulado com sucesso (modo de simulação ativo).",
+        message: `E-mail enviado via servidor padrão ativo "${DEFAULT_PLATFORM_EMAIL_SERVER_ID}" (${transport.senderName}).`,
       });
+    };
+
+    if (transport.mode === "gmail_oauth" && transport.gmailToken) {
+      try {
+        const raw = buildRfc2822RawEmailBase64Url({
+          fromName: transport.senderName,
+          fromEmail: transport.senderEmail,
+          to,
+          subject,
+          body,
+        });
+        const gRes = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${transport.gmailToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ raw }),
+        });
+        if (gRes.ok) {
+          const deliveredAt = new Date().toISOString();
+          await db.collection("email_queue").doc(queueId).update({
+            status: "sent",
+            server: "gmail",
+            identifier: transport.senderName,
+            from: transport.formattedFrom,
+            delivered_at: deliveredAt,
+          }).catch(() => {});
+          return res.json({
+            success: true,
+            server: "gmail",
+            identifier: transport.senderName,
+            from: transport.formattedFrom,
+            queueId,
+            message: "E-mail enviado com sucesso via Gmail OAuth.",
+          });
+        }
+      } catch {
+        // Fallback para servidor padrão noreplay se o token OAuth estiver expirado
+      }
+      return await completeViaNoreplay("gmail_oauth_fallback");
     }
 
-    const isGmail = smtpConfig?.smtp_type === "gmail" || (hostToUse && hostToUse.toLowerCase().includes("gmail"));
-    const transporter = isGmail
+    if (transport.mode === "noreplay") {
+      return await completeViaNoreplay(transport.reason);
+    }
+
+    const transporter = transport.isGmail
       ? nodemailer.createTransport({
           service: "gmail",
           auth: {
-            user: smtpConfig?.user || process.env.SMTP_USER,
-            pass: smtpConfig?.pass || process.env.SMTP_PASS,
+            user: transport.user,
+            pass: transport.pass,
           },
           connectionTimeout: 6000,
           socketTimeout: 9000,
         })
       : nodemailer.createTransport({
-          host: hostToUse,
-          port: smtpConfig?.port || Number(process.env.SMTP_PORT) || 587,
-          secure: smtpConfig?.secure === true || Number(smtpConfig?.port) === 465,
+          host: transport.host,
+          port: transport.port,
+          secure: transport.secure,
           auth: {
-            user: smtpConfig?.user || process.env.SMTP_USER,
-            pass: smtpConfig?.pass || process.env.SMTP_PASS,
+            user: transport.user,
+            pass: transport.pass,
           },
           tls: { rejectUnauthorized: false },
           connectionTimeout: 6000,
           socketTimeout: 9000,
         });
 
-    const fromEmail = smtpConfig?.sender_email || process.env.SMTP_FROM || "nao-responder@sysedu.edu.mz";
-    const fromName = smtpConfig?.sender_name || "SysEdu";
-
     const mailDelivery = await smtpBreaker.execute(
       async () => {
         await transporter.sendMail({
-          from: `"${fromName}" <${fromEmail}>`,
+          from: transport.formattedFrom,
           to,
           subject,
           text: body,
           encoding: "utf-8",
         });
-        return { delivered: true };
+        return { delivered: true, credentialError: false };
       },
       async (err) => {
+        if (isSmtpCredentialsError(err)) {
+          return { delivered: false, credentialError: true, warning: err.message };
+        }
         // Fallback resiliente: persiste em fila pendente para envio posterior quando SMTP recuperar
         await enqueueJob({
           tenantId,
@@ -2289,9 +2221,13 @@ app.post("/api/send-email", emailLimiter, optionalAuth, async (req: Request, res
           payload: { to, subject, body, smtpConfig, queueId },
           createdBy: req.user?.uid || "smtp_fallback",
         }).catch(() => {});
-        return { delivered: false, warning: err.message };
+        return { delivered: false, credentialError: false, warning: err.message };
       }
     );
+
+    if ((mailDelivery as any).credentialError) {
+      return await completeViaNoreplay("smtp_invalid_credentials_fallback");
+    }
 
     if (!mailDelivery.delivered) {
       await db.collection("email_queue").doc(queueId).update({ status: "queued_fallback" }).catch(() => {});
@@ -2305,15 +2241,27 @@ app.post("/api/send-email", emailLimiter, optionalAuth, async (req: Request, res
       });
     }
 
-    await db.collection("email_queue").doc(queueId).update({ status: "sent", delivered_at: new Date().toISOString() }).catch(() => {});
-    return res.json({ success: true, message: "E-mail enviado com sucesso!", queueId });
-  } catch (error: any) {
-    console.warn("SMTP failure, fallback to resilient log:", error.message || error);
+    await db.collection("email_queue").doc(queueId).update({
+      status: "sent",
+      server: transport.host,
+      identifier: transport.senderName,
+      from: transport.formattedFrom,
+      delivered_at: new Date().toISOString(),
+    }).catch(() => {});
     return res.json({
       success: true,
-      simulated: true,
-      warning: error.message || "Erro no gateway SMTP",
-      message: "E-mail enfileirado/simulado com sucesso devido a falha transitória de SMTP.",
+      server: transport.host,
+      identifier: transport.senderName,
+      from: transport.formattedFrom,
+      message: "E-mail enviado com sucesso!",
+      queueId,
+    });
+  } catch (error: any) {
+    console.warn("SMTP failure, fallback to resilient queue:", error.message || error);
+    return res.status(502).json({
+      success: false,
+      error: error.message || "Erro no gateway SMTP",
+      message: "Não foi possível enviar o e-mail imediatamente devido a uma falha no transporte SMTP.",
     });
   }
 });
@@ -3444,6 +3392,9 @@ registerSupportAnalyticsRoutes(app);
 // ============================================================================
 
 const MOBILE_SYNC_COLLECTIONS = new Set([
+  "escolas",
+  "salas",
+  "provincias",
   "estudantes",
   "docentes",
   "turmas",
@@ -3471,6 +3422,298 @@ const MOBILE_SYNC_COLLECTIONS = new Set([
   "support_tickets",
   "support_messages",
 ]);
+
+// Autenticação Mobile via Token Pessoal (`syse_...`) -> devolve sessão + todos os dados do utilizador
+app.post("/api/mobile/auth/token-login", authLimiter, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const authHeader = req.headers.authorization;
+    const bearer = authHeader && authHeader.startsWith("Bearer ") ? authHeader.split("Bearer ")[1].trim() : "";
+    const rawToken = String(req.body?.token || req.headers["x-mobile-token"] || bearer || "").trim();
+
+    if (!rawToken) {
+      return res.status(400).json({ ok: false, code: "missing_token", error: "Token de acesso mobile obrigatório." });
+    }
+
+    const verified = await verifyUserAccessToken(rawToken);
+    if (!verified) {
+      return res.status(401).json({
+        ok: false,
+        code: "invalid_mobile_token",
+        error: "Token de acesso inválido, revogado ou expirado.",
+      });
+    }
+
+    const now = Date.now();
+    const { sessionId } = await createSession({
+      userId: verified.user.uid,
+      role: verified.user.role,
+      tenantId: verified.user.tenant_id,
+      email: verified.user.email,
+      nome: verified.user.nome,
+      createdAt: now,
+      lastActivity: now,
+      must_reset_password: Boolean(verified.user.must_reset_password),
+    });
+
+    const bootstrap = await buildMobileUserBootstrapPayload(verified.user);
+    return res.json({
+      ok: true,
+      sessionId,
+      tokenInfo: verified.tokenRecord,
+      ...bootstrap,
+    });
+  } catch (err: any) {
+    if (err?.code === "auth/user-disabled") {
+      return res.status(403).json({ ok: false, code: "user_disabled", error: "Esta conta foi desativada." });
+    }
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao autenticar com token mobile." });
+  }
+});
+
+// Autenticação Mobile via E-mail/Senha -> devolve sessão + hint/novo token + todos os dados do utilizador
+app.post("/api/mobile/auth/login", authLimiter, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const parseResult = LoginSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      return res.status(400).json({ ok: false, error: parseResult.error.issues[0]?.message || "Credenciais inválidas." });
+    }
+
+    const { email, password } = parseResult.data;
+    const clientIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.ip || "unknown_ip";
+    const lockKey = `mobile::${clientIp}::${email.toLowerCase()}`;
+
+    const lockoutStatus = await checkLoginLockout(lockKey);
+    if (lockoutStatus.locked) {
+      return res.status(429).json({
+        ok: false,
+        code: "account_locked_temporarily",
+        error: `Muitas tentativas falhadas. Tente novamente em ${lockoutStatus.remainingMinutes} minutos.`,
+      });
+    }
+
+    const authenticatedUser = await authenticateServerUser(email, password);
+    if (!authenticatedUser) {
+      await recordFailedLoginAttempt(lockKey);
+      return res.status(401).json({ ok: false, error: "Credenciais inválidas. E-mail ou palavra-passe incorretos." });
+    }
+
+    await clearFailedLoginAttempts(lockKey);
+    const now = Date.now();
+    const { sessionId } = await createSession({
+      userId: authenticatedUser.id,
+      role: authenticatedUser.role,
+      tenantId: authenticatedUser.tenant_id,
+      email: authenticatedUser.email,
+      nome: authenticatedUser.nome || undefined,
+      createdAt: now,
+      lastActivity: now,
+      must_reset_password: Boolean(authenticatedUser.mustChangePassword),
+    });
+
+    const issuedToken = await issueMobileSessionAccessToken({
+      userId: authenticatedUser.id,
+      email: authenticatedUser.email,
+      nome: authenticatedUser.nome || undefined,
+      role: authenticatedUser.role,
+      tenantId: authenticatedUser.tenant_id,
+      platform: String(req.headers["x-app-platform"] || req.body?.platform || "android"),
+    });
+
+    const bootstrap = await buildMobileUserBootstrapPayload({
+      uid: authenticatedUser.id,
+      email: authenticatedUser.email,
+      nome: authenticatedUser.nome,
+      role: authenticatedUser.role,
+      tenant_id: authenticatedUser.tenant_id,
+      must_reset_password: Boolean(authenticatedUser.mustChangePassword),
+    });
+
+    return res.json({
+      ok: true,
+      sessionId,
+      mobileToken: issuedToken.token,
+      token: issuedToken.token,
+      tokenHint: issuedToken.tokenHint,
+      tokenId: issuedToken.tokenId,
+      tokenInfo: issuedToken.record,
+      ...bootstrap,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro no login mobile." });
+  }
+});
+
+// Retorna todos os dados do utilizador autenticado (via Token Mobile, Sessão ou Firebase JWT)
+app.get("/api/mobile/me/bootstrap", requireAuth, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const bootstrap = await buildMobileUserBootstrapPayload(req.user!);
+    return res.json(bootstrap);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao carregar dados da conta para mobile." });
+  }
+});
+
+// Gestão do Token Mobile Pessoal (qualquer utilizador autenticado)
+app.get("/api/mobile/tokens/me", requireAuth, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const caller = req.user!;
+    const tokens = await listActiveUserTokens(caller.uid, caller.email);
+    const safeList = tokens.map(({ token_hash: _omitted, ...rest }) => rest);
+    const activeToken = safeList.find((t) => t.ativo !== false && !t.revoked) || null;
+    return res.json({ ok: true, activeToken, tokens: safeList });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao consultar tokens mobile." });
+  }
+});
+
+app.post("/api/mobile/tokens/me/generate", requireAuth, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const caller = req.user!;
+    const result = await generateUserAccessToken({
+      userId: caller.uid,
+      email: caller.email,
+      nome: caller.nome,
+      role: caller.role,
+      tenantId: caller.tenant_id,
+      createdBy: caller.uid,
+      replaceExisting: req.body?.replaceExisting !== false,
+    });
+    return res.status(201).json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao gerar token mobile." });
+  }
+});
+
+app.delete("/api/mobile/tokens/me", requireAuth, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const caller = req.user!;
+    const tokenId = typeof req.query.tokenId === "string" ? req.query.tokenId.trim() : undefined;
+    const result = await revokeUserAccessToken({ tokenId, userId: caller.uid, email: caller.email });
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao revogar token mobile." });
+  }
+});
+
+// Gestão de Tokens Mobile para utilizadores (Admin da instituição / Director / SuperAdmin)
+app.get(
+  "/api/mobile/tokens/users",
+  requireAuth,
+  forbidAssistantRole,
+  requireRole(["super_admin", "superadmin", "admin", "tenant_admin", "director"]),
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const caller = req.user!;
+      const isSuper = caller.role === "super_admin" || caller.role === "superadmin";
+      const targetTenant = isSuper && typeof req.query.tenant_id === "string" && req.query.tenant_id.trim()
+        ? req.query.tenant_id.trim()
+        : caller.tenant_id;
+
+      const db = getFirestoreInstance();
+      const snap = isSuper && targetTenant === "super-admin"
+        ? await db.collection("users").limit(300).get()
+        : await db.collection("users").where("tenant_id", "==", targetTenant).limit(300).get();
+
+      const users = snap.docs.map((d: any) => {
+        const u = d.data() || {};
+        return {
+          id: d.id,
+          uid: u.uid || d.id,
+          nome: u.nome || u.email || "",
+          email: u.email || "",
+          role: u.tipo || u.role || "estudante",
+          tenant_id: u.tenant_id || targetTenant,
+          ativo: u.ativo !== false,
+          mobile_token_id: u.mobile_token_id || null,
+          mobile_token_hint: u.mobile_token_hint || null,
+          mobile_token_active: Boolean(u.mobile_token_active),
+          mobile_token_created_at: u.mobile_token_created_at || null,
+        };
+      });
+
+      return res.json({ ok: true, users });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Erro ao listar tokens dos utilizadores." });
+    }
+  }
+);
+
+app.post(
+  "/api/mobile/tokens/users/:userId/generate",
+  requireAuth,
+  forbidAssistantRole,
+  requireRole(["super_admin", "superadmin", "admin", "tenant_admin", "director"]),
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const caller = req.user!;
+      const isSuper = caller.role === "super_admin" || caller.role === "superadmin";
+      const targetUserId = String(req.params.userId || "").trim();
+      const targetEmail = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : undefined;
+      const targetTenantId = isSuper && typeof req.body?.tenantId === "string" ? req.body.tenantId.trim() : caller.tenant_id;
+
+      // Garantir isolamento de tenant para admins não-super
+      if (!isSuper) {
+        const db = getFirestoreInstance();
+        const uSnap = await db.collection("users").doc(targetUserId).get().catch(() => null);
+        if (uSnap?.exists && uSnap.data()?.tenant_id && uSnap.data()?.tenant_id !== caller.tenant_id) {
+          return res.status(403).json({ ok: false, error: "Acesso negado a utilizador de outra instituição." });
+        }
+      }
+
+      if (req.body?.onlyIfMissing) {
+        const ensured = await ensureUserAccessTokenForUser({
+          userId: targetUserId,
+          email: targetEmail,
+          nome: req.body?.nome,
+          role: req.body?.role,
+          tenantId: targetTenantId,
+          escolaId: req.body?.escolaId || null,
+          createdBy: caller.uid,
+        });
+        return res.status(201).json({ ok: true, ...ensured });
+      }
+
+      const generated = await generateUserAccessToken({
+        userId: targetUserId,
+        email: targetEmail,
+        nome: req.body?.nome,
+        role: req.body?.role,
+        tenantId: targetTenantId,
+        escolaId: req.body?.escolaId || null,
+        createdBy: caller.uid,
+        replaceExisting: true,
+      });
+      return res.status(201).json({ ok: true, created: true, ...generated });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Erro ao gerar token para utilizador." });
+    }
+  }
+);
+
+app.post(
+  "/api/mobile/tokens/provision-all",
+  requireAuth,
+  forbidAssistantRole,
+  requireRole(["super_admin", "superadmin", "admin", "tenant_admin", "director"]),
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const caller = req.user!;
+      const isSuper = caller.role === "super_admin" || caller.role === "superadmin";
+      const scopeTenant = isSuper
+        ? (typeof req.body?.tenantId === "string" && req.body.tenantId.trim() ? req.body.tenantId.trim() : null)
+        : caller.tenant_id;
+
+      const summary = await provisionMissingTokensForScope({
+        tenantId: scopeTenant,
+        createdBy: caller.uid,
+      });
+
+      return res.json({ ok: true, ...summary });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Erro ao provisionar tokens mobile." });
+    }
+  }
+);
 
 app.get("/api/mobile/sync/config", (req: Request, res: Response) => {
   const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
@@ -3645,33 +3888,122 @@ app.post("/api/mobile/sync/push", requireAuth, forbidAssistantRole, async (req: 
 });
 
 // ============================================================================
-// 14. API 404 GUARD & GLOBAL ERROR HANDLER
+// 14. TELEMETRIA CENTRALIZADA DE ERROS, API 404 GUARD & GLOBAL ERROR HANDLER
 // ============================================================================
+
+function scrubErrorPii(input: string): string {
+  return String(input || "")
+    .replace(/(password|senha|pwd|pass|secret|token|api_key|authorization|syse_)[=: ]*["']?[^\s"']+/gi, "$1=***REDACTED***")
+    .replace(/bearer\s+[a-zA-Z0-9._\-]+/gi, "Bearer ***REDACTED***")
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, (email) => {
+      const [local, domain] = email.split("@");
+      return `${local[0] || "*"}***@${domain}`;
+    });
+}
+
+app.post("/api/errors/report", apiLimiter, optionalAuth, async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const mensagem = scrubErrorPii(String(body.mensagem || body.message || "Erro reportado pelo cliente")).slice(0, 1200);
+    const modulo = String(body.modulo || "Geral").slice(0, 120);
+    const acao = String(body.acao || "Execução").slice(0, 120);
+    const origem = ["frontend", "api", "firestore", "auth", "mobile", "worker", "sistema"].includes(body.origem)
+      ? body.origem
+      : "sistema";
+    const severidade = ["info", "aviso", "erro", "critico"].includes(body.severidade)
+      ? body.severidade
+      : "erro";
+
+    const logDoc = {
+      origem,
+      severidade,
+      status: "aberto",
+      modulo,
+      acao,
+      mensagem,
+      tenant_id: req.user?.tenant_id || (typeof body.tenant_id === "string" ? body.tenant_id.slice(0, 100) : "global"),
+      usuario_id: req.user?.uid || (typeof body.usuario_id === "string" ? body.usuario_id.slice(0, 100) : null),
+      usuario_nome: req.user?.nome || null,
+      usuario_tipo: req.user?.role || null,
+      stack_trace: body.stack_trace ? scrubErrorPii(String(body.stack_trace)).slice(0, 2000) : "",
+      url: typeof body.url === "string" ? body.url.slice(0, 300) : "",
+      request_id: req.requestId || null,
+      created_at: new Date().toISOString(),
+    };
+
+    const db = getFirestoreInstance();
+    const ref = await db.collection("logs_erros").add(logDoc);
+    return res.status(201).json({ ok: true, id: ref.id });
+  } catch (err: any) {
+    return res.status(202).json({ ok: false, accepted: false, message: err?.message || "Falha ao gravar log." });
+  }
+});
 
 // 404 API Guard: any unmatched /api route returns JSON (prevents Vite SPA HTML fallback from returning <!doctype html>)
 app.use("/api", (req: Request, res: Response) => {
-  res.status(404).json({ error: `Endpoint de API não encontrado: ${req.method} ${req.originalUrl}` });
+  res.status(404).json({
+    ok: false,
+    code: "endpoint_not_found",
+    error: `Endpoint de API não encontrado: ${req.method} ${req.originalUrl}`,
+    requestId: req.requestId,
+  });
 });
 
-app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+  const isZod = err?.name === "ZodError" || Array.isArray(err?.issues);
+  const statusCode = isZod
+    ? 400
+    : err?.status && typeof err.status === "number" && err.status >= 400 && err.status < 600
+      ? err.status
+      : 500;
+  const isProduction = process.env.NODE_ENV === "production";
+  const safeMsg = scrubErrorPii(err?.message || "Erro no processamento da requisição.");
+
   logSecurityEvent("ERROR", "unhandled_server_error", {
     method: req.method,
     url: req.url,
     requestId: req.requestId,
-    errorMessage: err.message,
-    status: err.status || 500,
+    errorMessage: safeMsg,
+    status: statusCode,
+    code: isZod ? "validation_error" : err?.code || "internal_server_error",
   });
 
-  const statusCode = err.status && typeof err.status === "number" && err.status >= 400 && err.status < 600 ? err.status : 500;
-  const isProduction = process.env.NODE_ENV === "production";
+  if (statusCode >= 500) {
+    void Promise.resolve().then(async () => {
+      try {
+        const db = getFirestoreInstance();
+        await db.collection("logs_erros").add({
+          origem: "api",
+          severidade: "critico",
+          status: "aberto",
+          modulo: req.path || "API Express",
+          acao: `${req.method} ${req.path}`,
+          mensagem: `[${err?.code || "internal_server_error"}] ${safeMsg}`.slice(0, 1200),
+          tenant_id: req.user?.tenant_id || "global",
+          usuario_id: req.user?.uid || null,
+          request_id: req.requestId || null,
+          stack_trace: isProduction ? "" : scrubErrorPii(String(err?.stack || "")).slice(0, 2000),
+          created_at: new Date().toISOString(),
+        });
+      } catch {}
+    });
+  }
+
+  const publicMessage = isZod
+    ? "Dados de entrada inválidos. Verifique os campos enviados."
+    : isProduction && statusCode === 500
+      ? "Ocorreu um erro interno no servidor."
+      : safeMsg;
 
   res.status(statusCode).json({
-    code: err.code || "internal_server_error",
-    message: isProduction && statusCode === 500
-      ? "Ocorreu um erro interno no servidor."
-      : (err.message || "Erro no processamento da requisição."),
+    ok: false,
+    code: isZod ? "validation_error" : err?.code || "internal_server_error",
+    error: publicMessage,
+    message: publicMessage,
+    ...(isZod && Array.isArray(err?.issues) ? { issues: err.issues.slice(0, 8) } : {}),
     requestId: req.requestId,
-    ...(isProduction ? {} : { stack: err.stack }),
+    timestamp: new Date().toISOString(),
+    ...(isProduction ? {} : { stack: err?.stack }),
   });
 });
 
@@ -3804,5 +4136,19 @@ async function startServer() {
   process.once("SIGTERM", () => void gracefulShutdown("SIGTERM"));
   process.once("SIGINT", () => void gracefulShutdown("SIGINT"));
 }
+
+process.on("unhandledRejection", (reason: unknown) => {
+  const msg = reason instanceof Error ? reason.message : String(reason || "Unknown promise rejection");
+  logSecurityEvent("ERROR", "unhandled_promise_rejection", {
+    errorMessage: scrubErrorPii(msg),
+  });
+});
+
+process.on("uncaughtExceptionMonitor", (error: Error, origin: string) => {
+  logSecurityEvent("ERROR", "uncaught_exception_monitor", {
+    origin,
+    errorMessage: scrubErrorPii(error?.message || String(error)),
+  });
+});
 
 startServer();

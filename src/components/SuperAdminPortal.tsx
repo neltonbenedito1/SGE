@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
+import { createPortal } from 'react-dom';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { ModuleSkeleton } from './Skeletons';
@@ -53,6 +54,13 @@ import { INSTITUTION_TYPES, INSTITUTION_TYPE_CONFIG, getInstitutionConfig } from
 import { INSTITUTION_FORM_SCHEMAS } from '../config/institutionFormSchemas';
 import { migrateInstitutionTypes } from '../utils/dataMigration';
 import { createGmailRawPayload, EmailTemplates } from '../lib/emailUtils';
+import {
+  DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+  DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+  DEFAULT_PLATFORM_SENDER_EMAIL,
+  DEFAULT_PLATFORM_SMTP_CONFIG,
+  resolvePlatformEmailSender,
+} from '../shared/emailDefaults';
 import { escapeHtml } from '../lib/sanitize';
 const SuperAdminFinancePanel = lazyWithRetry(
   () => import('./SuperAdminFinancePanel').then((m) => ({ default: m.SuperAdminFinancePanel })),
@@ -64,7 +72,8 @@ const AsyncJobsPanel = lazyWithRetry(
 );
 import { SysEduLogo } from './SysEduLogo';
 import { SamsungLoadingScreen } from './SamsungLoadingScreen';
-import { watchAsyncJob } from '../lib/asyncJobsClient';
+import { MobileAccessTokenModal } from './MobileAccessTokenModal';
+import { buildAuthHeaders, watchAsyncJob } from '../lib/asyncJobsClient';
 import { 
   Building2, 
   CreditCard, 
@@ -119,7 +128,8 @@ import {
   Inbox,
   GitBranch,
   BarChart3,
-  FlaskConical
+  FlaskConical,
+  Smartphone
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -230,6 +240,7 @@ export default function SuperAdminPortal({
 }: SuperAdminPortalProps) {
   const { t } = useTranslation('common');
   const [isCookiePolicyOpen, setIsCookiePolicyOpen] = useState(false);
+  const [isMobileTokenModalOpen, setIsMobileTokenModalOpen] = useState(false);
   const [supportMe, setSupportMe] = useState<SupportContextSnapshot | null>(null);
   const isEffectiveSupportOnly = Boolean(
     isSupportStaffOnly || (supportMe && !supportMe.isSuperAdmin)
@@ -371,25 +382,20 @@ export default function SuperAdminPortal({
     try {
       const localSmtps = localDb.getSmtpConfigs();
       const localGlobal = localSmtps.find(s => s.id === 'system_global');
-      if (localGlobal) {
-        return localGlobal;
+      if (localGlobal && (localGlobal.host || localGlobal.sender_email)) {
+        return {
+          ...DEFAULT_PLATFORM_SMTP_CONFIG,
+          ...localGlobal,
+          host: localGlobal.host || DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+          sender_email: localGlobal.sender_email || DEFAULT_PLATFORM_SENDER_EMAIL,
+          sender_name: localGlobal.sender_name || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+          status: localGlobal.status || 'ativo',
+        } as SmtpConfig;
       }
     } catch (e) {
       console.warn("Could not load initial local SMTP:", e);
     }
-    return {
-      id: 'system_global',
-      tenant_id: 'system',
-      smtp_type: 'manual',
-      host: '',
-      port: 587,
-      user: '',
-      pass: '',
-      secure: false,
-      sender_email: '',
-      sender_name: '',
-      status: 'ativo'
-    };
+    return { ...DEFAULT_PLATFORM_SMTP_CONFIG } as SmtpConfig;
   });
   const [loading, setLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -805,8 +811,9 @@ export default function SuperAdminPortal({
 
   // Helper to send email via Google Gmail REST API with full UTF-8 & special characters support
   async function sendGmailApiEmail(to: string, subject: string, body: string, token: string) {
-    const fromName = globalSmtp.sender_name || 'SaaS Educacional';
-    const fromEmail = globalSmtp.sender_email || globalSmtp.user;
+    const resolved = resolvePlatformEmailSender(globalSmtp);
+    const fromName = resolved.senderName;
+    const fromEmail = resolved.senderEmail;
 
     const raw = createGmailRawPayload({
       fromEmail,
@@ -863,17 +870,22 @@ export default function SuperAdminPortal({
       }
     }
 
-    // 2. Dispatch via backend endpoint (enfileira assincronamente HTTP 202 ou fallback síncrono)
-    const token = await auth.currentUser?.getIdToken().catch(() => null);
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    // 2. Dispatch via backend endpoint (enfileira assincronamente HTTP 202 ou fallback síncrono para servidor noreplay)
+    const headers = await buildAuthHeaders();
+    const effectiveConfigForBackend =
+      globalSmtp.smtp_type === 'gmail' && !globalSmtp.pass
+        ? {
+            ...globalSmtp,
+            ...(currentToken ? { gmail_token: currentToken } : { host: DEFAULT_PLATFORM_EMAIL_SERVER_ID }),
+          }
+        : globalSmtp;
 
     const res = await fetch("/api/send-email", {
       method: "POST",
       headers,
       credentials: "include",
       body: JSON.stringify({
-        smtpConfig: globalSmtp,
+        smtpConfig: effectiveConfigForBackend,
         to,
         subject,
         body,
@@ -983,24 +995,16 @@ export default function SuperAdminPortal({
   async function handleDisconnectGmail() {
     showConfirm(
       "Desconectar Conta Google",
-      "Deseja realmente desvincular a conta do Gmail? O envio de e-mails corporativos pelo Gmail será desativado até ser configurado novamente.",
+      "Deseja realmente desvincular a conta do Gmail? O envio de e-mails voltará automaticamente para o servidor padrão \"noreplay\" (SysEdu).",
       async () => {
         localStorage.removeItem('superadmin_gmail_oauth_token');
         setGmailToken(null);
         const updatedSmtp: SmtpConfig = {
+          ...DEFAULT_PLATFORM_SMTP_CONFIG,
           id: 'system_global',
           tenant_id: 'system',
-          smtp_type: 'manual',
-          host: '',
-          port: 587,
-          user: '',
-          pass: '',
-          sender_email: '',
-          sender_name: '',
-          secure: false,
-          status: 'inativo',
           updated_at: new Date().toISOString()
-        };
+        } as SmtpConfig;
         setGlobalSmtp(updatedSmtp);
         localDb.saveSmtpConfig(updatedSmtp);
         try {
@@ -1008,7 +1012,7 @@ export default function SuperAdminPortal({
         } catch (firestoreErr) {
           console.warn("Could not update Firestore on disconnect:", firestoreErr);
         }
-        showSystemNotification("Conta do Gmail desvinculada com sucesso.", "info");
+        showSystemNotification(`Conta do Gmail desvinculada. Servidor padrão "${DEFAULT_PLATFORM_EMAIL_SERVER_ID}" (${DEFAULT_PLATFORM_EMAIL_IDENTIFIER}) reativado.`, "info");
       }
     );
   }
@@ -1191,12 +1195,27 @@ export default function SuperAdminPortal({
 
     const globalConfig = smtpList.find(s => s.id === 'system_global');
     if (globalConfig) {
-      setGlobalSmtp(globalConfig);
-      localDb.saveSmtpConfig(globalConfig);
-      if (globalConfig.smtp_type === 'gmail' && globalConfig.gmail_token) {
-        localStorage.setItem('superadmin_gmail_oauth_token', globalConfig.gmail_token);
-        setGmailToken(globalConfig.gmail_token);
+      const normalizedGlobal: SmtpConfig = {
+        ...DEFAULT_PLATFORM_SMTP_CONFIG,
+        ...globalConfig,
+        host: globalConfig.host || DEFAULT_PLATFORM_EMAIL_SERVER_ID,
+        user: globalConfig.user || DEFAULT_PLATFORM_SENDER_EMAIL,
+        sender_email: globalConfig.sender_email || DEFAULT_PLATFORM_SENDER_EMAIL,
+        sender_name: globalConfig.sender_name || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
+        status: (globalConfig.status === 'inativo' && !globalConfig.host && globalConfig.smtp_type !== 'gmail')
+          ? 'ativo'
+          : (globalConfig.status || 'ativo'),
+      } as SmtpConfig;
+      setGlobalSmtp(normalizedGlobal);
+      localDb.saveSmtpConfig(normalizedGlobal);
+      if (normalizedGlobal.smtp_type === 'gmail' && normalizedGlobal.gmail_token) {
+        localStorage.setItem('superadmin_gmail_oauth_token', normalizedGlobal.gmail_token);
+        setGmailToken(normalizedGlobal.gmail_token);
       }
+    } else {
+      const fallbackSmtp = { ...DEFAULT_PLATFORM_SMTP_CONFIG } as SmtpConfig;
+      setGlobalSmtp(fallbackSmtp);
+      localDb.saveSmtpConfig(fallbackSmtp);
     }
 
     setLoading(false);
@@ -1452,10 +1471,9 @@ export default function SuperAdminPortal({
 
         if (cancelled) return;
 
-        // 2. Process pending emails
+        // 2. Process pending emails (usa servidor padrão "noreplay" / "SysEdu" se SMTP manual não customizado)
         if (!globalSmtp) return;
         if (globalSmtp.smtp_type === 'gmail' && (!globalSmtp.user || globalSmtp.status !== 'ativo')) return;
-        if (globalSmtp.smtp_type !== 'gmail' && (!globalSmtp.host || globalSmtp.host.trim() === '')) return;
 
         let processedAny = false;
 
@@ -2087,6 +2105,26 @@ export default function SuperAdminPortal({
           await setDoc(doc(db, 'users', tenantAdminUser.id), tenantAdminUser);
           await registerUserInFirebaseAuth(adminEmailClean, tempPassword);
           await setDoc(doc(db, 'configuracoes', tenantConfig.id), tenantConfig);
+          void (async () => {
+            try {
+              const idToken = await auth.currentUser?.getIdToken().catch(() => '');
+              await fetch(`/api/mobile/tokens/users/${encodeURIComponent(tenantAdminUser.id)}/generate`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                },
+                credentials: 'include',
+                body: JSON.stringify({
+                  email: adminEmailClean,
+                  nome: tenantAdminUser.nome,
+                  role: 'admin',
+                  tenantId: generatedId,
+                  onlyIfMissing: true,
+                }),
+              });
+            } catch {}
+          })();
 
           // Auto-seed automatic provinces based on countries of origin and branches
           try {
@@ -2385,7 +2423,7 @@ export default function SuperAdminPortal({
     );
   }
 
-  // Request OTP for Password Reset
+  // Solicita envio real do e-mail de reposição pelo Firebase Authentication (Backend)
   async function handleRequestOtp() {
     if (!selectedTenantForPasswordReset) return;
     if (!newPassword || !confirmPassword) {
@@ -2396,155 +2434,92 @@ export default function SuperAdminPortal({
       alert("A nova senha e a confirmação de senha não coincidem.");
       return;
     }
-    if (newPassword.length < 6) {
-      alert("A senha deve conter no mínimo 6 caracteres.");
+    if (newPassword.length < 8) {
+      alert("A nova senha deve cumprir os requisitos mínimos de segurança (mínimo 8 caracteres, maiúscula, minúscula, número e símbolo).");
       return;
     }
 
-    // Generate random 6-digit OTP code
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiration = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes from now
-
+    const adminEmail = (selectedTenantForPasswordReset.email_admin || '').trim().toLowerCase();
     setLoading(true);
 
     try {
-      const emailTemplate = EmailTemplates.passwordReset2FA({
-        institutionName: selectedTenantForPasswordReset.nome,
-        code,
-        expirationTimeStr: expiration.toLocaleTimeString()
+      const res = await fetch('/api/auth/forgot-password/request-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: adminEmail }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Não foi possível enviar o e-mail de reposição pelo Firebase.');
+      }
 
-      const sendResult = await sendSuperAdminEmail(
-        selectedTenantForPasswordReset.email_admin,
-        emailTemplate.subject,
-        emailTemplate.body
-      );
-
-      const isSimulated = sendResult.method === 'simulated';
-
-      setGeneratedOtp(code);
-      setOtpExpiration(expiration);
+      setGeneratedOtp('firebase_oob');
+      setOtpExpiration(new Date(Date.now() + 60 * 60 * 1000));
       setIsOtpRequested(true);
-      setLoading(false);
+      setOtpCode('');
 
-      setOtpMessage("Código de segurança enviado com sucesso para o e-mail cadastrado.");
+      setOtpMessage(data.message || "E-mail de reposição enviado pelo Firebase Authentication para o e-mail do administrador.");
       setShowVerificationPopup(true);
       setTimeout(() => {
         setShowVerificationPopup(false);
       }, 6000);
 
-      setOtpCode(''); // Clear any previous entered OTP code
-
-      // 1. Add notification inside Firestore 'notificacoes' collection
-      await addDoc(collection(db, 'notificacoes'), {
-        destinatario_id: 'super_admin',
-        titulo: ` Código OTP de 2-Fatores (${selectedTenantForPasswordReset.nome})`,
-        mensagem: `Foi solicitada alteração de senha da conta administradora ${selectedTenantForPasswordReset.email_admin}. Código OTP: ${code}`,
-        tipo: 'alerta',
-        lido: false,
-        created_at: new Date().toISOString()
-      });
-
-      // 3. Add to simulated received emails state
-      const newEmail = {
-        id: Math.random().toString(),
-        to: selectedTenantForPasswordReset.email_admin,
-        subject: emailTemplate.subject,
-        body: emailTemplate.body,
-        date: new Date().toLocaleTimeString('pt-BR')
-      };
-      setReceivedEmails(prev => [newEmail, ...prev]);
-
-      // 4. Register in Security Audit log
       await auditLog(
-        "Solicitar OTP Senha",
+        "Solicitar Reposição Firebase",
         "Tenant",
         selectedTenantForPasswordReset.id,
-        isSimulated
-          ? `Solicitação de OTP de redefinição de senha para ${selectedTenantForPasswordReset.email_admin} gerada via Simulação (SMTP real indisponível).`
-          : `Solicitação de OTP de redefinição de senha para ${selectedTenantForPasswordReset.email_admin} enviada com sucesso via ${sendResult.method === 'gmail_api' ? 'Gmail API' : 'SMTP'}.`
+        `Solicitação de reposição de palavra-passe via Firebase Authentication enviada para ${adminEmail}.`
       );
     } catch (err: any) {
-      console.error("Error sending OTP:", err);
-      alert(err?.message || "Verifique o servidor de e-mail e tente novamente");
+      console.error("Error requesting Firebase password reset:", err);
+      alert(err?.message || "Erro ao solicitar reposição de senha via Firebase.");
     } finally {
       setLoading(false);
     }
   }
 
-  // Validate OTP and Save Password
+  // Valida oobCode/OTP no Firebase backend e sincroniza nova palavra-passe
   async function handleValidatePasswordChange() {
     if (!selectedTenantForPasswordReset) return;
-    if (!isOtpRequested || !generatedOtp) {
-      alert("Solicite primeiro o código OTP.");
+    if (!isOtpRequested) {
+      alert("Solicite primeiro o envio do e-mail de reposição via Firebase.");
       return;
     }
-    if (!otpCode) {
-      alert("Insira o código OTP enviado.");
-      return;
-    }
-    if (otpCode !== generatedOtp) {
-      alert("Código OTP incorreto. Por favor, tente novamente.");
-      return;
-    }
-    if (otpExpiration && new Date() > otpExpiration) {
-      alert("O código OTP expirou. Por favor, solicite um novo código.");
+    const cleanCode = otpCode.trim();
+    if (!cleanCode) {
+      alert("Insira o código (oobCode), o link completo recebido ou o código de verificação.");
       return;
     }
 
+    const adminResetEmail = (selectedTenantForPasswordReset.email_admin || '').trim().toLowerCase();
+    setLoading(true);
     try {
-      const adminResetEmail = (selectedTenantForPasswordReset.email_admin || '').trim().toLowerCase();
-      const usersRef = collection(db, 'users');
-      const q = query(usersRef, where('email', '==', adminResetEmail));
-      const qSnap = await getDocs(q);
-
-      let targetUserId = `user-admin-${selectedTenantForPasswordReset.id}`;
-
-      if (!qSnap.empty) {
-        const userDoc = qSnap.docs[0];
-        targetUserId = userDoc.id;
-        await setDoc(doc(db, 'users', targetUserId), {
-          updated_at: new Date().toISOString()
-        }, { merge: true });
-      } else {
-        // If the user document doesn't exist yet, we create it
-        await setDoc(doc(db, 'users', targetUserId), {
-          id: targetUserId,
-          tenant_id: selectedTenantForPasswordReset.id,
+      const res = await fetch('/api/auth/forgot-password/verify-and-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           email: adminResetEmail,
-          nome: selectedTenantForPasswordReset.nome,
-          tipo: 'admin',
-          permissoes: ["R", "W", "D"],
-          ativo: true,
-          created_at: new Date().toISOString()
-        });
+          oobCode: cleanCode,
+          otp: cleanCode,
+          newPassword,
+          confirmPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Código inválido ou expirado.");
       }
 
-      // Alteração segura no Firebase Auth e invalidação completa de senhas e sessões anteriores
-      try {
-        await authSecurityService.changePassword({
-          targetUid: targetUserId,
-          newPassword: newPassword,
-          callerUid: 'super_admin',
-          callerRole: 'super_admin',
-          email: adminResetEmail
-        });
-      } catch (authErr: any) {
-        console.warn("authSecurityService note in SuperAdminPortal:", authErr);
-      }
-
-      // Save a security audit log
       await auditLog(
-        "Alteração de Senha de Admin", 
-        "Tenant", 
-        selectedTenantForPasswordReset.id, 
-        `Alteração de senha do administrador (${selectedTenantForPasswordReset.email_admin}) via 2FA realizada com sucesso. Senhas antigas invalidadas.`
+        "Alteração de Senha de Admin",
+        "Tenant",
+        selectedTenantForPasswordReset.id,
+        `Palavra-passe do administrador (${adminResetEmail}) redefinida com sucesso via Firebase Authentication.`
       );
 
       setIsPasswordChangedSuccessfully(true);
-      alert("Senha alterada com sucesso! As credenciais antigas foram completamente invalidadas.");
-      
-      // Close modal
+      alert(data.message || "Senha alterada com sucesso no Firebase Authentication! As credenciais antigas foram invalidadas.");
+
       setTimeout(() => {
         setIsPasswordResetModalOpen(false);
         setSelectedTenantForPasswordReset(null);
@@ -2557,10 +2532,11 @@ export default function SuperAdminPortal({
         setIsOtpRequested(false);
         setIsPasswordChangedSuccessfully(false);
       }, 1000);
-
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error updating admin password:", err);
-      alert("Ocorreu um erro ao atualizar a senha do administrador.");
+      alert(err?.message || "Ocorreu um erro ao atualizar a senha do administrador.");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -3194,24 +3170,45 @@ export default function SuperAdminPortal({
           )}
           
           {isExpanded ? (
-            <button
-              type="button"
-              onClick={() => setIsCookiePolicyOpen(true)}
-              className="w-full bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-slate-200 py-1.5 px-3 rounded-xl font-bold text-center text-[10px] transition-colors cursor-pointer flex items-center justify-center gap-1.5 shrink-0 border border-slate-800"
-              title="Abrir Política de Cookies e Privacidade"
-            >
-               Cookies & Privacidade
-            </button>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => setIsMobileTokenModalOpen(true)}
+                className="w-full bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-200 py-1.5 px-3 rounded-xl font-bold text-center text-[10px] transition-colors cursor-pointer flex items-center justify-center gap-1.5 shrink-0 border border-indigo-800/60"
+                title="Gerar ou copiar Token Pessoal do Aplicativo Mobile"
+              >
+                <Smartphone className="w-3.5 h-3.5 text-indigo-400" /> Token App Mobile
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCookiePolicyOpen(true)}
+                className="w-full bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-slate-200 py-1.5 px-3 rounded-xl font-bold text-center text-[10px] transition-colors cursor-pointer flex items-center justify-center gap-1.5 shrink-0 border border-slate-800"
+                title="Abrir Política de Cookies e Privacidade"
+              >
+                 Cookies & Privacidade
+              </button>
+            </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => setIsCookiePolicyOpen(true)}
-              className="p-2 bg-slate-900/80 hover:bg-slate-800 text-indigo-400 rounded-xl transition-colors cursor-pointer shrink-0 border border-slate-800"
-              title="Política de Cookies"
-              aria-label="Política de Cookies"
-            >
-              <ShieldCheck className="w-4 h-4" />
-            </button>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => setIsMobileTokenModalOpen(true)}
+                className="p-2 bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-300 rounded-xl transition-colors cursor-pointer shrink-0 border border-indigo-800/60"
+                title="Token App Mobile"
+                aria-label="Token App Mobile"
+              >
+                <Smartphone className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCookiePolicyOpen(true)}
+                className="p-2 bg-slate-900/80 hover:bg-slate-800 text-indigo-400 rounded-xl transition-colors cursor-pointer shrink-0 border border-slate-800"
+                title="Política de Cookies"
+                aria-label="Política de Cookies"
+              >
+                <ShieldCheck className="w-4 h-4" />
+              </button>
+            </div>
           )}
 
           {onLogout && (
@@ -4296,13 +4293,19 @@ export default function SuperAdminPortal({
             {activeTab === 'smtp' && (
               <div className="space-y-6 animate-fadeIn">
                 <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm space-y-4">
-                  <div>
-                    <h3 className="font-bold font-sans text-lg text-slate-900 flex items-center gap-2">
-                      <Server className="text-indigo-600 w-5 h-5" /> Servidor SMTP Geral do Sistema
-                    </h3>
-                    <p className="text-slate-400 text-sm">
-                      Cadastre o servidor SMTP (e-mail corporativo) usado pelo sistema para enviar notificações de credenciais e faturamento aos administradores.
-                    </p>
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                      <h3 className="font-bold font-sans text-lg text-slate-900 flex items-center gap-2">
+                        <Server className="text-indigo-600 w-5 h-5" /> Servidor SMTP Geral do Sistema
+                      </h3>
+                      <p className="text-slate-400 text-sm">
+                        Servidor de e-mail padrão ativo: <strong className="text-slate-700">{globalSmtp.host || DEFAULT_PLATFORM_EMAIL_SERVER_ID}</strong> &bull; Identificador: <strong className="text-indigo-700">{globalSmtp.sender_name || DEFAULT_PLATFORM_EMAIL_IDENTIFIER}</strong> ({globalSmtp.sender_email || DEFAULT_PLATFORM_SENDER_EMAIL}).
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 self-start">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      Servidor {globalSmtp.host || DEFAULT_PLATFORM_EMAIL_SERVER_ID} ({globalSmtp.sender_name || DEFAULT_PLATFORM_EMAIL_IDENTIFIER}) Ativo
+                    </span>
                   </div>
                 </div>
 
@@ -5379,8 +5382,9 @@ export default function SuperAdminPortal({
         </div>
       )}
 
-      {/* MODAL: RESET ADMIN PASSWORD 2FA */}
-      {isPasswordResetModalOpen && selectedTenantForPasswordReset && (
+      {/* MODAL: RESET ADMIN PASSWORD 2FA (PORTAL OVERLAY) */}
+      {isPasswordResetModalOpen && selectedTenantForPasswordReset && (() => {
+        const modalNode = (
         <div 
           onClick={(e) => {
             if (e.target === e.currentTarget) {
@@ -5394,7 +5398,7 @@ export default function SuperAdminPortal({
               );
             }
           }}
-          className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs flex items-center justify-center p-4 z-[100] overflow-y-auto pointer-events-auto"
+          className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-[999999] overflow-y-auto pointer-events-auto"
         >
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-100 relative animate-in fade-in zoom-in-95 duration-200 pointer-events-auto">
             <button 
@@ -5408,7 +5412,7 @@ export default function SuperAdminPortal({
             </button>
 
             <h3 className="text-base font-bold text-slate-900 font-sans flex items-center gap-2 mb-2">
-              <Lock className="w-5 h-5 text-indigo-600" /> Alterar Senha de Administrador (2FA)
+              <Lock className="w-5 h-5 text-indigo-600" /> Alterar Senha de Administrador (Firebase)
             </h3>
             <p className="text-xs text-slate-400 mb-6">
               Redefina com segurança a senha de acesso da escola <strong className="text-slate-700">{selectedTenantForPasswordReset.nome}</strong>.
@@ -5433,7 +5437,7 @@ export default function SuperAdminPortal({
                   disabled={isOtpRequested && isPasswordChangedSuccessfully}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="No mínimo 6 caracteres"
+                  placeholder="Mín. 8 caracteres (A-Z, a-z, 0-9 e símbolo)"
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-800"
                 />
               </div>
@@ -5455,22 +5459,22 @@ export default function SuperAdminPortal({
                 <button
                   type="button"
                   onClick={handleRequestOtp}
-                  className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-2.5 rounded-lg text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                  disabled={loading}
+                  className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold py-2.5 rounded-lg text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" /> Solicitar Código OTP (2 Fatores)
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Enviar E-mail de Reposição (Firebase)
                 </button>
               ) : (
                 <div className="border-t border-slate-100 pt-4 space-y-3 animate-fadeIn">
                   <div>
-                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Inserir Código OTP de 6 dígitos</label>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Código (oobCode) ou Link do E-mail Firebase</label>
                     <input 
                       type="text"
-                      maxLength={6}
                       required
                       value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                      placeholder="Ex: 123456"
-                      className="w-full text-center bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900 font-mono tracking-widest font-bold"
+                      onChange={(e) => setOtpCode(e.target.value)}
+                      placeholder="Cole o código (oobCode) ou o link recebido por e-mail"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900 font-mono"
                     />
                   </div>
 
@@ -5484,8 +5488,9 @@ export default function SuperAdminPortal({
                     </button>
                     <button
                       type="button"
+                      disabled={loading}
                       onClick={handleValidatePasswordChange}
-                      className="w-2/3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-lg text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                      className="w-2/3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold py-2.5 rounded-lg text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                     >
                       <Check className="w-3.5 h-3.5" /> Confirmar Alteração
                     </button>
@@ -5495,7 +5500,9 @@ export default function SuperAdminPortal({
             </div>
           </div>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
+      })()}
 
       {/* MODAL: SEND NOTIFICATION */}
       {isSendNotifModalOpen && (
@@ -7351,6 +7358,12 @@ export default function SuperAdminPortal({
           <CookiePolicyModal onClose={() => setIsCookiePolicyOpen(false)} />
         </Suspense>
       )}
+
+      <MobileAccessTokenModal
+        isOpen={isMobileTokenModalOpen}
+        onClose={() => setIsMobileTokenModalOpen(false)}
+        onNotify={showSystemNotification}
+      />
 
       <Suspense fallback={null}>
         <AsyncJobsPanel />

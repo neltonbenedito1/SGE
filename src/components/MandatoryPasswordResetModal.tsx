@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { KeyRound, ShieldAlert, Check, X, ArrowRight, Lock } from 'lucide-react';
 import { authSecurityService, validatePasswordComplexity, DEFAULT_PASSWORD_POLICY } from '../services/authSecurityService';
 
@@ -70,8 +71,8 @@ export function MandatoryPasswordResetModal({ user, onSuccess }: MandatoryPasswo
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[100] overflow-y-auto flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 animate-in fade-in duration-200">
+  const modalMarkup = (
+    <div className="fixed inset-0 z-[999999] overflow-y-auto flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 animate-in fade-in duration-200">
       <div className="bg-slate-900 border border-slate-700/80 w-full max-w-lg rounded-3xl p-6 sm:p-8 shadow-2xl text-slate-100 relative">
         {/* Header Badge */}
         <div className="flex items-center gap-3 mb-5">
@@ -203,5 +204,7 @@ export function MandatoryPasswordResetModal({ user, onSuccess }: MandatoryPasswo
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalMarkup, document.body) : modalMarkup;
 }
 export default MandatoryPasswordResetModal;

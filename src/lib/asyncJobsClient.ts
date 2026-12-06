@@ -92,6 +92,22 @@ export async function buildAuthHeaders(): Promise<Record<string, string>> {
   } catch {
     // Segue com cookies de sessão HttpOnly caso disponíveis
   }
+  try {
+    if (typeof window !== 'undefined') {
+      const sessionId = window.localStorage?.getItem('sysedu_session_id');
+      if (sessionId) headers['x-session-id'] = sessionId;
+
+      const csrfFromStorage = window.localStorage?.getItem('sysedu_csrf_token');
+      let csrfToken = csrfFromStorage;
+      if (!csrfToken && typeof document !== 'undefined' && document.cookie) {
+        const match = document.cookie.match(/(?:^|;\s*)sysedu_csrf_token=([^;]+)/);
+        if (match?.[1]) csrfToken = decodeURIComponent(match[1]);
+      }
+      if (csrfToken) headers['x-csrf-token'] = csrfToken;
+    }
+  } catch {
+    // Non-fatal in SSR/sandbox contexts
+  }
   return headers;
 }
 

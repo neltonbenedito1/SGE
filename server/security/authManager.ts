@@ -622,6 +622,41 @@ export async function authenticateServerUser(
         }
       }
 
+      if (!passwordMatches) {
+        try {
+          const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+          if (fs.existsSync(cfgPath)) {
+            const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+            const apiKey = process.env.FIREBASE_API_KEY || cfg.apiKey;
+            if (apiKey) {
+              const authRes = await verifyPasswordViaIdentityToolkit(apiKey, cleanEmail, password);
+              if (authRes.ok) {
+                passwordMatches = true;
+                // Reconcilia hash local após reposição via link do Firebase Authentication
+                try {
+                  const newSalt = crypto.randomBytes(16).toString('hex');
+                  const newHash = hashPasswordPBKDF2(password, newSalt);
+                  await db.collection('users').doc(userDoc.id).set(
+                    {
+                      passwordHash: newHash,
+                      salt: newSalt,
+                      mustChangePassword: false,
+                      requer_alteracao_senha: false,
+                      passwordLastChangedAt: new Date().toISOString(),
+                    },
+                    { merge: true }
+                  );
+                } catch {
+                  // non-fatal
+                }
+              }
+            }
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+
       if (passwordMatches) {
         const role = data.tipo || data.role || 'estudante';
         const tenant_id = data.tenant_id || data.tenantId || 'default';
@@ -638,6 +673,7 @@ export async function authenticateServerUser(
           mustChangePassword,
         };
       }
+      return null;
     }
   } catch (err) {
     console.warn('[authenticateServerUser] Consulta Firestore:', err);
@@ -653,6 +689,12 @@ export async function authenticateServerUser(
         if (authRes.ok && authRes.data) {
           const authData = authRes.data;
           let isSuper = false;
+          let resolvedRole = 'admin';
+          let resolvedTenant = 'default';
+          let resolvedNome = authData.displayName || cleanEmail.split('@')[0];
+          let resolvedId = authData.localId || 'user_' + Date.now();
+          let mustReset = false;
+
           try {
             const superSnap = await db.collection('superusers').where('email', '==', cleanEmail).limit(1).get();
             if (!superSnap.empty) isSuper = true;
@@ -662,22 +704,43 @@ export async function authenticateServerUser(
             }
             if (authData.localId) {
               const uDoc = await db.collection('users').doc(authData.localId).get();
-              if (uDoc.exists && (uDoc.data()?.role === 'super_admin' || uDoc.data()?.tipo === 'super_admin')) {
-                isSuper = true;
+              if (uDoc.exists) {
+                const uData = uDoc.data() || {};
+                if (uData.ativo === false) return null;
+                resolvedId = uDoc.id;
+                resolvedNome = uData.nome || resolvedNome;
+                resolvedRole = uData.tipo || uData.role || resolvedRole;
+                resolvedTenant = uData.tenant_id || uData.tenantId || resolvedTenant;
+                mustReset = Boolean(uData.mustChangePassword || uData.requer_alteracao_senha);
+                if (resolvedRole === 'super_admin' || resolvedRole === 'superadmin') {
+                  isSuper = true;
+                }
+              }
+            }
+            if (!isSuper && resolvedRole === 'admin' && resolvedTenant === 'default') {
+              const agentSnap = await db.collection('support_agents').where('email', '==', cleanEmail).limit(1).get();
+              if (!agentSnap.empty) {
+                const aData = agentSnap.docs[0].data() || {};
+                if (aData.estado === 'suspenso' || aData.estado === 'inactivo') return null;
+                resolvedId = aData.uid || agentSnap.docs[0].id;
+                resolvedNome = aData.nome || resolvedNome;
+                resolvedRole = 'suporte';
+                resolvedTenant = aData.tenant_id || 'global';
+                mustReset = Boolean(aData.must_reset_password);
               }
             }
           } catch {
             // non-fatal
           }
           return {
-            id: authData.localId || 'user_' + Date.now(),
+            id: resolvedId,
             email: cleanEmail,
-            nome: authData.displayName || cleanEmail.split('@')[0],
-            role: isSuper ? 'super_admin' : 'admin',
-            tipo: isSuper ? 'super_admin' : 'admin',
-            tenant_id: isSuper ? 'super-admin' : 'default',
+            nome: resolvedNome,
+            role: isSuper ? 'super_admin' : resolvedRole,
+            tipo: isSuper ? 'super_admin' : resolvedRole,
+            tenant_id: isSuper ? 'super-admin' : resolvedTenant,
             ativo: true,
-            mustChangePassword: false,
+            mustChangePassword: mustReset,
           };
         }
       }
