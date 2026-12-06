@@ -32,8 +32,15 @@ const resources = {
 };
 
 const getSavedLanguage = (): string => {
-  const saved = localStorage.getItem('saas_educ_system_lang');
-  return saved || 'pt';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('saas_educ_system_lang');
+      return saved || 'pt';
+    }
+  } catch {
+    // Ignorar bloqueio de storage em modo restrito/InPrivate
+  }
+  return 'pt';
 };
 
 i18n

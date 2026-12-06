@@ -3440,6 +3440,211 @@ registerSupportDistributionRoutes(app);
 registerSupportAnalyticsRoutes(app);
 
 // ============================================================================
+// 13.9 MOBILE SYNCHRONIZATION API (/api/mobile/sync/*)
+// ============================================================================
+
+const MOBILE_SYNC_COLLECTIONS = new Set([
+  "estudantes",
+  "docentes",
+  "turmas",
+  "classes",
+  "classes_escolares",
+  "cursos",
+  "cadeiras",
+  "calendario",
+  "ferias",
+  "feriados",
+  "exames_agendamentos",
+  "planoAulas",
+  "atividades",
+  "pautas",
+  "pauta_geral",
+  "assiduidade_logs",
+  "processos_aluno",
+  "processos_docentes",
+  "livros",
+  "edicoes",
+  "faturas_estudantes",
+  "pagamentos",
+  "notificacoes",
+  "configuracoes",
+  "support_tickets",
+  "support_messages",
+]);
+
+app.get("/api/mobile/sync/config", (req: Request, res: Response) => {
+  const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
+  let firebaseCfg: Record<string, any> = {};
+  try {
+    firebaseCfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  } catch {}
+  const protocol = req.headers["x-forwarded-proto"] || req.protocol || "https";
+  const host = req.get("host") || "";
+  const origin = host ? `${protocol}://${host}` : process.env.APP_URL || "https://sge.neltonbenedito1.workers.dev";
+  return res.json({
+    schemaVersion: 1,
+    platform: "express-shared",
+    apiBaseUrl: origin,
+    firebase: {
+      projectId: firebaseCfg.projectId || process.env.FIREBASE_PROJECT_ID || "sentinel-fef50",
+      appId: firebaseCfg.appId || "",
+      authDomain: firebaseCfg.authDomain || "",
+      firestoreDatabaseId: firebaseCfg.firestoreDatabaseId || "ai-studio-sistemadegerenci-28932b91-5d0c-465c-a833-bdfb1270cde1",
+      storageBucket: firebaseCfg.storageBucket || "",
+      messagingSenderId: firebaseCfg.messagingSenderId || "",
+      oAuthClientId: firebaseCfg.oAuthClientId || "",
+    },
+    sync: {
+      mode: "bidirectional-realtime",
+      collectionPartitionKeys: { default: "tenant_id", planoAulas: "tenantId" },
+      collections: Array.from(MOBILE_SYNC_COLLECTIONS),
+    },
+    serverTimestamp: new Date().toISOString(),
+  });
+});
+
+app.post("/api/mobile/sync/handshake", requireAuth, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const caller = req.user!;
+    const { getTenantSubscriptionState } = await import("./server/services/subscriptionGuard");
+    const subState = await getTenantSubscriptionState(caller.tenant_id);
+    const db = getFirestoreInstance();
+    const settingsSnap = await db.collection("system_config").doc("platform_settings").get().catch(() => null);
+    const currency = settingsSnap?.exists ? String((settingsSnap.data() as any)?.currency || "MZN") : "MZN";
+
+    return res.json({
+      ok: true,
+      uid: caller.uid,
+      role: caller.role,
+      tenantId: caller.tenant_id,
+      platform: req.headers["x-app-platform"] || req.body?.platform || "android",
+      appVersion: req.headers["x-app-version"] || req.body?.appVersion || "1.0.0",
+      subscriptionExpired: subState.expired,
+      currency,
+      serverTimestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || "Erro no handshake mobile." });
+  }
+});
+
+app.get("/api/mobile/sync/delta", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const caller = req.user!;
+    const requestedTenant = typeof req.query.tenant_id === "string" ? req.query.tenant_id.trim() : "";
+    const isSuper = caller.role === "super_admin" || caller.role === "superadmin";
+    const tenantId = isSuper && requestedTenant ? requestedTenant : caller.tenant_id;
+    if (!tenantId || tenantId === "default") {
+      return res.status(403).json({ error: "Identificador de tenant obrigatório." });
+    }
+
+    const colName = String(req.query.collection || "").trim();
+    if (!MOBILE_SYNC_COLLECTIONS.has(colName)) {
+      return res.status(400).json({ error: "Colecção inválida para sincronização mobile." });
+    }
+
+    const since = typeof req.query.since === "string" ? req.query.since.trim() : "";
+    const rawLimit = parseInt(String(req.query.limit || "100"), 10);
+    const pageLimit = Math.min(Math.max(1, isNaN(rawLimit) ? 100 : rawLimit), 250);
+    const tenantField = colName === "planoAulas" ? "tenantId" : "tenant_id";
+    const updatedField = colName === "planoAulas" ? "updatedAt" : "updated_at";
+
+    const db = getFirestoreInstance();
+    let q: FirebaseFirestore.Query = db.collection(colName).where(tenantField, "==", tenantId);
+    if (since) {
+      q = q.where(updatedField, ">", since).orderBy(updatedField, "asc");
+    }
+
+    const snap = await q.limit(pageLimit).get();
+    const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    return res.json({
+      collection: colName,
+      tenantId,
+      count: items.length,
+      items,
+      nextWatermark: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || "Erro ao obter delta de sincronização." });
+  }
+});
+
+app.post("/api/mobile/sync/push", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const caller = req.user!;
+    const { assertTenantSubscriptionNotExpired, TenantSubscriptionExpiredError } = await import("./server/services/subscriptionGuard");
+    try {
+      await assertTenantSubscriptionNotExpired(caller.tenant_id);
+    } catch (e: any) {
+      if (e instanceof TenantSubscriptionExpiredError || e?.code === "subscription_expired") {
+        return res.status(403).json({ code: "subscription_expired", error: e.message });
+      }
+      throw e;
+    }
+
+    const operations = Array.isArray(req.body?.operations) ? req.body.operations : [];
+    if (operations.length === 0 || operations.length > 50) {
+      return res.status(400).json({ error: "Forneça entre 1 e 50 operações para sincronização." });
+    }
+
+    const db = getFirestoreInstance();
+    const results: Array<{ idempotencyKey: string; docId: string; status: "applied" | "skipped" | "rejected"; reason?: string }> = [];
+    const nowIso = new Date().toISOString();
+
+    for (const op of operations) {
+      const colName = String(op?.collection || "").trim();
+      const docId = String(op?.docId || "").trim();
+      const idempotencyKey = String(op?.idempotencyKey || `${colName}:${docId}:${nowIso}`).trim();
+      const action = String(op?.action || "upsert");
+      const payload = op?.payload && typeof op.payload === "object" ? { ...op.payload } : {};
+
+      if (!MOBILE_SYNC_COLLECTIONS.has(colName) || !docId) {
+        results.push({ idempotencyKey, docId, status: "rejected", reason: "Colecção ou docId inválido" });
+        continue;
+      }
+
+      const idemRef = db.collection("idempotency_keys").doc(`mobile_${caller.tenant_id}_${crypto.createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32)}`);
+      const idemSnap = await idemRef.get();
+      if (idemSnap.exists) {
+        results.push({ idempotencyKey, docId, status: "skipped", reason: "idempotent_replay" });
+        continue;
+      }
+
+      const tenantField = colName === "planoAulas" ? "tenantId" : "tenant_id";
+      const updatedField = colName === "planoAulas" ? "updatedAt" : "updated_at";
+      payload[tenantField] = caller.tenant_id;
+      payload[updatedField] = nowIso;
+
+      const docRef = db.collection(colName).doc(docId);
+      if (action === "delete") {
+        const existing = await docRef.get();
+        if (existing.exists && existing.data()?.[tenantField] !== caller.tenant_id) {
+          results.push({ idempotencyKey, docId, status: "rejected", reason: "cross_tenant_denied" });
+          continue;
+        }
+        await docRef.delete();
+      } else {
+        await docRef.set(payload, { merge: true });
+      }
+
+      await idemRef.set({
+        tenant_id: caller.tenant_id,
+        uid: caller.uid,
+        collection: colName,
+        doc_id: docId,
+        created_at: nowIso,
+      });
+
+      results.push({ idempotencyKey, docId, status: "applied" });
+    }
+
+    return res.json({ ok: true, processedAt: nowIso, results });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || "Erro ao aplicar alterações mobile." });
+  }
+});
+
+// ============================================================================
 // 14. API 404 GUARD & GLOBAL ERROR HANDLER
 // ============================================================================
 

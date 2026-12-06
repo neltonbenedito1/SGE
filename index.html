@@ -33,6 +33,60 @@
   </head>
   <body class="notranslate">
     <div id="root"></div>
+    <script>
+      (function () {
+        var rootEl = document.getElementById('root');
+        function showBootError(reason) {
+          if (!rootEl || rootEl.childElementCount > 0) return;
+          var safeReason = String(reason || 'Falha ao carregar os módulos da aplicação.').slice(0, 260);
+          rootEl.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Inter,system-ui,sans-serif;color:#ffffff;background:transparent;">' +
+              '<div style="max-width:440px;width:100%;background:rgba(15,23,42,0.92);border:1px solid rgba(255,255,255,0.14);border-radius:20px;padding:28px;text-align:center;box-shadow:0 24px 48px rgba(0,0,0,0.6);">' +
+                '<div style="font-size:15px;font-weight:800;margin-bottom:8px;">Não foi possível iniciar o SysEdu</div>' +
+                '<div style="font-size:12px;color:rgba(255,255,255,0.72);line-height:1.5;margin-bottom:14px;">Foi detetada uma falha ao carregar os ficheiros da aplicação ou cache desatualizado.</div>' +
+                '<div style="font-size:11px;font-family:monospace;color:#fca5a5;background:rgba(127,29,29,0.28);border:1px solid rgba(248,113,113,0.28);border-radius:10px;padding:10px;margin-bottom:16px;word-break:break-word;"></div>' +
+                '<button id="sysedu-boot-recover" type="button" style="width:100%;padding:11px 16px;border-radius:12px;border:none;background:#ffffff;color:#000000;font-weight:700;font-size:13px;cursor:pointer;">Limpar Cache e Recarregar</button>' +
+              '</div>' +
+            '</div>';
+          var errBox = rootEl.querySelector('div[style*="monospace"]');
+          if (errBox) errBox.textContent = safeReason;
+          var btn = document.getElementById('sysedu-boot-recover');
+          if (btn) {
+            btn.addEventListener('click', function () {
+              Promise.resolve()
+                .then(function () {
+                  if ('caches' in window) {
+                    return caches.keys().then(function (keys) {
+                      return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                    });
+                  }
+                })
+                .then(function () {
+                  if ('serviceWorker' in navigator) {
+                    return navigator.serviceWorker.getRegistrations().then(function (regs) {
+                      return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                    });
+                  }
+                })
+                .finally(function () {
+                  window.location.reload();
+                });
+            });
+          }
+        }
+        window.addEventListener('error', function (ev) {
+          if (rootEl && rootEl.childElementCount === 0) {
+            showBootError(ev && ev.message ? ev.message : 'Erro de carregamento de script');
+          }
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (rootEl && rootEl.childElementCount === 0) {
+            var msg = ev && ev.reason && ev.reason.message ? ev.reason.message : ev && ev.reason ? String(ev.reason) : 'Falha assíncrona no arranque';
+            showBootError(msg);
+          }
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
     <script>
       (function () {

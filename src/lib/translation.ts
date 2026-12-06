@@ -332,13 +332,26 @@ const CACHE_STORAGE_KEY = "saas_educ_system_lang_cache";
 
 // Retrieve active language
 export function getSystemLanguage(): string {
-  const saved = localStorage.getItem(LANG_STORAGE_KEY);
-  return saved || "pt";
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(LANG_STORAGE_KEY);
+      return saved || "pt";
+    }
+  } catch {
+    // Ignore storage access errors in strict privacy contexts
+  }
+  return "pt";
 }
 
 // Set active language
 export function setSystemLanguage(lang: string): void {
-  localStorage.setItem(LANG_STORAGE_KEY, lang);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LANG_STORAGE_KEY, lang);
+    }
+  } catch {
+    // Ignore storage quota/access errors
+  }
   i18n.changeLanguage(lang).catch(err => {
     console.warn("i18n language change failed in setSystemLanguage bridge:", err);
   });

@@ -19,15 +19,18 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (!id.includes('node_modules')) return undefined;
-            if (id.includes('firebase')) return 'vendor-firebase';
-            if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
-            if (id.includes('leaflet')) return 'vendor-maps';
-            if (id.includes('lucide-react')) return 'vendor-icons';
-            if (id.includes('framer-motion') || id.includes('/motion/')) return 'vendor-motion';
-            if (id.includes('i18next')) return 'vendor-i18n';
-            if (id.includes('qrcode')) return 'vendor-qr';
-            if (id.includes('react-dom') || id.includes('/react/')) return 'vendor-react';
+            const normalizedId = id.replace(/\\/g, '/');
+            if (!normalizedId.includes('/node_modules/')) return undefined;
+            if (/\/node_modules\/(react|react-dom|scheduler)\//.test(normalizedId)) return 'vendor-react';
+            if (normalizedId.includes('/node_modules/firebase/') || normalizedId.includes('/node_modules/@firebase/')) return 'vendor-firebase';
+            if (normalizedId.includes('/node_modules/@xyflow/')) return 'vendor-workflow';
+            if (normalizedId.includes('/node_modules/recharts/')) return 'vendor-charts';
+            if (normalizedId.includes('/node_modules/d3-') || normalizedId.includes('/node_modules/victory-vendor/')) return 'vendor-d3';
+            if (normalizedId.includes('/node_modules/leaflet/')) return 'vendor-maps';
+            if (normalizedId.includes('/node_modules/lucide-react/')) return 'vendor-icons';
+            if (normalizedId.includes('/node_modules/framer-motion/') || normalizedId.includes('/node_modules/motion/')) return 'vendor-motion';
+            if (normalizedId.includes('/node_modules/i18next/') || normalizedId.includes('/node_modules/react-i18next/')) return 'vendor-i18n';
+            if (normalizedId.includes('/node_modules/qrcode/') || normalizedId.includes('/node_modules/jsqr/')) return 'vendor-qr';
             return undefined;
           },
         },

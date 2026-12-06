@@ -1,6 +1,6 @@
-const SHELL_CACHE = 'sysedu-shell-v2';
-const ASSETS_CACHE = 'sysedu-assets-v2';
-const MEDIA_CACHE = 'sysedu-media-v2';
+const SHELL_CACHE = 'sysedu-shell-v3';
+const ASSETS_CACHE = 'sysedu-assets-v3';
+const MEDIA_CACHE = 'sysedu-media-v3';
 
 const VALID_CACHES = new Set([SHELL_CACHE, ASSETS_CACHE, MEDIA_CACHE]);
 const MAX_MEDIA_ENTRIES = 120;
@@ -115,7 +115,9 @@ self.addEventListener('fetch', (event) => {
         if (cached) return cached;
 
         const networkResponse = await fetch(event.request);
-        if (networkResponse && (networkResponse.status === 200 || networkResponse.type === 'opaque')) {
+        const contentType = networkResponse.headers.get('content-type') || '';
+        const isLocalBundleHtml = url.pathname.startsWith('/assets/') && contentType.includes('text/html');
+        if (networkResponse && !isLocalBundleHtml && (networkResponse.status === 200 || networkResponse.type === 'opaque')) {
           cache.put(event.request, networkResponse.clone()).then(() => trimCache(ASSETS_CACHE, MAX_ASSET_ENTRIES));
         }
         return networkResponse;
@@ -138,7 +140,7 @@ self.addEventListener('fetch', (event) => {
           })
           .catch(() => cached);
 
-        return cached || networkPromise;
+        return (cached || networkPromise) || new Response('', { status: 504 });
       })
     );
     return;
@@ -158,9 +160,10 @@ self.addEventListener('fetch', (event) => {
         const cachedResponse = await caches.match(event.request);
         if (cachedResponse) return cachedResponse;
         if (event.request.mode === 'navigate') {
-          return caches.match('/');
+          const shellMatch = await caches.match('/');
+          if (shellMatch) return shellMatch;
         }
-        return undefined;
+        return new Response('Sem ligação à rede.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       })
   );
 });
