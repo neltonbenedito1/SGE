@@ -1,0 +1,416 @@
+package com.sysedu.sge.data
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.vector.ImageVector
+
+enum class FT { TEXT, LONG, NUMBER, DATE, BOOL, SELECT, REF, PHONE, EMAIL }
+
+/** Campo de formulário/listagem. `key` é o nome exato gravado no Firestore pela web. */
+data class Field(
+    val key: String,
+    val label: String,
+    val type: FT = FT.TEXT,
+    val options: List<String> = emptyList(),
+    val ref: String? = null,          // coleção referenciada (REF)
+    val refLabel: String = "nome",    // campo a mostrar da coleção referenciada
+    val required: Boolean = false,
+)
+
+/** Módulo do portal (mesmo id/rótulo do menu da web). */
+data class Module(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val collection: String,
+    val titleKeys: List<String>,
+    val subtitleKeys: List<String> = emptyList(),
+    val fields: List<Field>,
+    val viewRoles: Set<String>,
+    val writeRoles: Set<String> = emptySet(),
+    val canCreate: Boolean = true,
+    val canDelete: Boolean = true,
+    /** Chave de partição por tenant (planoAulas usa camelCase). */
+    val tenantKey: String = "tenant_id",
+    val createdKey: String = "created_at",
+    val readOnlyNote: String? = null,
+    /** Se definido, só estes campos são editáveis (ex.: notificações → apenas "lido"). */
+    val editOnly: Set<String>? = null,
+)
+
+object Roles {
+    val STAFF = setOf("admin", "tenant_admin", "director")
+    val STAFF_DOC = STAFF + "docente"
+    val ALL = STAFF + setOf("docente", "pai", "estudante", "finance", "secretaria")
+    val FIN = STAFF + "finance"
+}
+
+object Modules {
+    val all: List<Module> = listOf(
+        Module(
+            "provincias", "Distritos / Províncias", Icons.Filled.Map, "provincias",
+            listOf("nome"), listOf("codigo"),
+            listOf(Field("nome", "Nome", required = true), Field("codigo", "Código", required = true)),
+            Roles.STAFF, Roles.STAFF,
+        ),
+        Module(
+            "escolas", "Escolas", Icons.Filled.School, "escolas",
+            listOf("nome"), listOf("endereco", "telefone"),
+            listOf(
+                Field("nome", "Nome", required = true),
+                Field("codigo", "Código"),
+                Field("provincia_id", "Província / Distrito", FT.REF, ref = "provincias"),
+                Field("endereco", "Endereço"),
+                Field("telefone", "Telefone", FT.PHONE),
+                Field("email", "E-mail", FT.EMAIL),
+                Field("nuit", "NUIT"),
+                Field("diretor_nome", "Director"),
+                Field("data_fundacao", "Data de fundação", FT.DATE),
+                Field("ativo", "Activa", FT.BOOL),
+            ),
+            Roles.STAFF_DOC, Roles.STAFF,
+        ),
+        Module(
+            "salas", "Salas de Aula", Icons.Filled.MeetingRoom, "salas",
+            listOf("nome"), listOf("tipo", "capacidade"),
+            listOf(
+                Field("nome", "Nome", required = true),
+                Field("escola_id", "Escola", FT.REF, ref = "escolas"),
+                Field("capacidade", "Capacidade", FT.NUMBER),
+                Field("tipo", "Tipo"),
+                Field("descricao", "Descrição", FT.LONG),
+            ),
+            Roles.STAFF_DOC, Roles.STAFF,
+        ),
+        Module(
+            "docentes", "Docentes", Icons.Filled.People, "docentes",
+            listOf("nome"), listOf("especialidade", "telefone"),
+            listOf(
+                Field("nome", "Nome completo", required = true),
+                Field("data_nascimento", "Data de nascimento", FT.DATE),
+                Field("genero", "Género", FT.SELECT, listOf("Masculino", "Feminino")),
+                Field("nacionalidade", "Nacionalidade"),
+                Field("estado_civil", "Estado civil", FT.SELECT, listOf("Solteiro(a)", "Casado(a)", "Divorciado(a)", "Viúvo(a)", "União de Facto")),
+                Field("documento_identificacao", "Documento de identificação"),
+                Field("nuit", "NUIT"),
+                Field("telefone", "Telefone", FT.PHONE),
+                Field("email", "E-mail", FT.EMAIL),
+                Field("endereco", "Endereço"),
+                Field("escola_id", "Escola", FT.REF, ref = "escolas", required = true),
+                Field("categoria_profissional", "Categoria profissional"),
+                Field("cargo", "Cargo"),
+                Field("departamento", "Departamento"),
+                Field("especialidade", "Especialidade"),
+                Field("tipo_vinculo", "Tipo de vínculo", FT.SELECT, listOf("Efetivo", "Contratado", "Colaborador", "Substituto", "Tempo Parcial")),
+                Field("regime_trabalho", "Regime de trabalho", FT.SELECT, listOf("Tempo Integral (Full-time)", "Tempo Parcial (Part-time)", "Horista")),
+                Field("data_admissao", "Data de admissão", FT.DATE),
+                Field("ativo", "Activo", FT.BOOL),
+            ),
+            Roles.STAFF, Roles.STAFF,
+        ),
+        Module(
+            "estudantes", "Estudantes", Icons.Filled.Groups, "estudantes",
+            listOf("nome"), listOf("numero_matricula", "turma_id"),
+            listOf(
+                Field("nome", "Nome completo", required = true),
+                Field("numero_matricula", "Nº de matrícula", required = true),
+                Field("data_nascimento", "Data de nascimento", FT.DATE),
+                Field("genero", "Género", FT.SELECT, listOf("Masculino", "Feminino")),
+                Field("escola_id", "Escola", FT.REF, ref = "escolas", required = true),
+                Field("turma_id", "Turma", FT.REF, ref = "turmas"),
+                Field("nacionalidade", "Nacionalidade"),
+                Field("tipo_documento", "Tipo de documento"),
+                Field("numero_documento", "Nº do documento"),
+                Field("telemovel", "Telemóvel", FT.PHONE),
+                Field("email", "E-mail", FT.EMAIL),
+                Field("morada", "Morada"),
+                Field("nome_pai", "Nome do pai"),
+                Field("nome_mae", "Nome da mãe"),
+                Field("encarregado_nome", "Encarregado de educação"),
+                Field("encarregado_contacto", "Contacto do encarregado", FT.PHONE),
+                Field("contacto_emergencia_nome", "Contacto de emergência"),
+                Field("contacto_emergencia_telefone", "Telefone de emergência", FT.PHONE),
+                Field("data_matricula", "Data de matrícula", FT.DATE),
+                Field("propina_valor", "Valor da propina", FT.NUMBER),
+                Field("propina_vencimento", "Vencimento da propina", FT.DATE),
+                Field("ativo", "Activo", FT.BOOL),
+            ),
+            Roles.STAFF_DOC + "pai" + "estudante", Roles.STAFF,
+        ),
+        Module(
+            "turmas", "Turmas", Icons.Filled.Class, "turmas",
+            listOf("nome"), listOf("ano_letivo", "nivel"),
+            listOf(
+                Field("nome", "Nome", required = true),
+                Field("escola_id", "Escola", FT.REF, ref = "escolas", required = true),
+                Field("ano_letivo", "Ano lectivo", required = true),
+                Field("nivel", "Nível"),
+                Field("docente_id", "Professor titular", FT.REF, ref = "docentes"),
+                Field("classe_escolar_id", "Classe", FT.REF, ref = "classes_escolares"),
+                Field("curso_id", "Curso", FT.REF, ref = "cursos"),
+                Field("ano_curricular", "Ano curricular"),
+                Field("turno", "Turno"),
+                Field("regime", "Regime"),
+                Field("horario", "Horário"),
+                Field("capacidade_max", "Capacidade máxima", FT.NUMBER),
+            ),
+            Roles.STAFF_DOC, Roles.STAFF,
+        ),
+        Module(
+            "disciplinas", "Disciplinas", Icons.Filled.Book, "classes",
+            listOf("nome"), listOf("horario", "sala"),
+            listOf(
+                Field("nome", "Disciplina", required = true),
+                Field("codigo", "Código"),
+                Field("turma_id", "Turma", FT.REF, ref = "turmas", required = true),
+                Field("docente_id", "Docente", FT.REF, ref = "docentes"),
+                Field("escola_id", "Escola", FT.REF, ref = "escolas"),
+                Field("classe_escolar_id", "Classe", FT.REF, ref = "classes_escolares"),
+                Field("dia_semana", "Dia da semana", FT.SELECT, listOf("Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado")),
+                Field("data", "Data", FT.DATE),
+                Field("horario", "Horário"),
+                Field("sala", "Sala"),
+                Field("materia_topico", "Matéria / Tópico", FT.LONG),
+            ),
+            Roles.STAFF_DOC, Roles.STAFF,
+        ),
+        Module(
+            "classes_escolares", "Classes Letivas", Icons.Filled.FormatListNumbered, "classes_escolares",
+            listOf("nome"), listOf("nivel"),
+            listOf(
+                Field("nome", "Nome", required = true),
+                Field("nivel", "Nível", FT.SELECT, listOf("Pré-escolar", "Primário", "Secundário", "Médio"), required = true),
+                Field("escola_id", "Escola", FT.REF, ref = "escolas"),
+                Field("descricao", "Descrição", FT.LONG),
+            ),
+            Roles.STAFF_DOC, Roles.STAFF,
+        ),
+        Module(
+            "cursos", "Cursos", Icons.Filled.Bookmarks, "cursos",
+            listOf("nome"), listOf("codigo", "grau"),
+            listOf(
+                Field("nome", "Nome", required = true),
+                Field("codigo", "Código", required = true),
+                Field("escola_id", "Instituição", FT.REF, ref = "escolas"),
+                Field("tipo", "Tipo", FT.SELECT, listOf("graduacao", "tecnico", "classe")),
+                Field("grau", "Grau", FT.SELECT, listOf("Licenciatura", "Mestrado", "Doutoramento", "Técnico Médio", "Técnico Básico", "Classe Escolar")),
+                Field("duracao_anos", "Duração (anos)", FT.NUMBER),
+                Field("regime", "Regime", FT.SELECT, listOf("semestral", "trimestral", "modular", "anual", "creditos")),
+                Field("area_especializacao", "Área de especialização"),
+                Field("faculdade_unidade", "Faculdade / Unidade"),
+                Field("descricao", "Descrição", FT.LONG),
+                Field("ativo", "Activo", FT.BOOL),
+            ),
+            Roles.STAFF_DOC, Roles.STAFF,
+        ),
+        Module(
+            "cadeiras", "Cadeiras / Módulos", Icons.Filled.LibraryBooks, "cadeiras",
+            listOf("nome"), listOf("codigo", "curso_nome"),
+            listOf(
+                Field("nome", "Nome", required = true),
+                Field("codigo", "Código", required = true),
+                Field("curso_id", "Curso", FT.REF, ref = "cursos"),
+                Field("ano_curricular", "Ano curricular", FT.NUMBER),
+                Field("periodo_lectivo", "Período lectivo"),
+                Field("creditos_ects", "Créditos (ECTS)", FT.NUMBER),
+                Field("horas_teoricas", "Horas teóricas", FT.NUMBER),
+                Field("horas_praticas", "Horas práticas", FT.NUMBER),
+                Field("tipo_disciplina", "Tipo", FT.SELECT, listOf("obrigatoria", "opcional")),
+                Field("docente_id", "Docente", FT.REF, ref = "docentes"),
+            ),
+            Roles.STAFF_DOC, Roles.STAFF,
+        ),
+        Module(
+            "calendario", "Calendário & Horários", Icons.Filled.CalendarMonth, "calendario",
+            listOf("nome", "titulo"), listOf("data", "horario"),
+            listOf(
+                Field("nome", "Título / Disciplina", required = true),
+                Field("data", "Data", FT.DATE),
+                Field("dia_semana", "Dia da semana"),
+                Field("horario", "Horário"),
+                Field("turma_id", "Turma", FT.REF, ref = "turmas"),
+                Field("docente_id", "Docente", FT.REF, ref = "docentes"),
+                Field("sala", "Sala"),
+                Field("materia_topico", "Matéria / Tópico", FT.LONG),
+            ),
+            Roles.ALL, Roles.STAFF,
+        ),
+        Module(
+            "feriados", "Feriados", Icons.Filled.Event, "feriados",
+            listOf("nome"), listOf("data", "tipo"),
+            listOf(
+                Field("nome", "Nome", required = true),
+                Field("data", "Data", FT.DATE, required = true),
+                Field("tipo", "Tipo"),
+                Field("descricao", "Descrição", FT.LONG),
+            ),
+            Roles.ALL, Roles.STAFF,
+        ),
+        Module(
+            "exames_agendamentos", "Exames & Avaliações", Icons.Filled.Quiz, "exames_agendamentos",
+            listOf("disciplina_nome"), listOf("tipo", "data", "hora_inicio"),
+            listOf(
+                Field("disciplina_nome", "Disciplina", required = true),
+                Field("tipo", "Tipo", FT.SELECT, listOf("Exame Normal", "Exame Recurso", "Exame Extraordinário", "Avaliação Contínua", "Teste Escrito", "Trabalho Prático", "Reavaliação"), required = true),
+                Field("turma_id", "Turma", FT.REF, ref = "turmas", required = true),
+                Field("data", "Data", FT.DATE, required = true),
+                Field("hora_inicio", "Hora de início"),
+                Field("hora_fim", "Hora de fim"),
+                Field("sala", "Sala"),
+                Field("peso_nota", "Peso da nota", FT.NUMBER),
+                Field("observacoes", "Observações", FT.LONG),
+            ),
+            Roles.ALL, Roles.STAFF_DOC,
+        ),
+        Module(
+            "plano_aulas", "Plano de Aulas", Icons.Filled.EditNote, "planoAulas",
+            listOf("topico"), listOf("dataPrevista", "status"),
+            listOf(
+                Field("topico", "Tópico", required = true),
+                Field("disciplinaId", "Disciplina", FT.REF, ref = "classes", required = true),
+                Field("turmaId", "Turma", FT.REF, ref = "turmas"),
+                Field("docenteId", "Docente", FT.REF, ref = "docentes"),
+                Field("periodoTipo", "Período", FT.SELECT, listOf("semestre", "trimestre")),
+                Field("periodoNumero", "Nº do período", FT.NUMBER),
+                Field("anoLectivo", "Ano lectivo"),
+                Field("dataPrevista", "Data prevista", FT.DATE),
+                Field("status", "Estado", FT.SELECT, listOf("pendente", "lecionado")),
+                Field("dataLecionada", "Data leccionada", FT.DATE),
+            ),
+            Roles.STAFF_DOC, Roles.STAFF_DOC,
+            tenantKey = "tenantId", createdKey = "createdAt",
+        ),
+        Module(
+            "atividades", "Actividades Pendentes", Icons.Filled.Assignment, "atividades",
+            listOf("titulo"), listOf("status", "data_prazo"),
+            listOf(
+                Field("titulo", "Título", required = true),
+                Field("detalhes", "Detalhes", FT.LONG),
+                Field("responsavel_nome", "Responsável"),
+                Field("severidade", "Severidade", FT.SELECT, listOf("Baixo", "Médio", "Crítico")),
+                Field("status", "Estado", FT.SELECT, listOf("Pendente", "Em Progresso", "Finalizada", "Concluída", "Suspensa")),
+                Field("data_prazo", "Prazo", FT.DATE),
+                Field("nota_finalizacao", "Nota de finalização", FT.LONG),
+            ),
+            Roles.STAFF_DOC, Roles.STAFF_DOC,
+            createdKey = "data_criacao",
+        ),
+        Module(
+            "pauta_geral", "Pauta Geral", Icons.Filled.EmojiEvents, "pautas",
+            listOf("estudante_id"), listOf("trimestre", "media_final", "situacao"),
+            listOf(
+                Field("estudante_id", "Estudante", FT.REF, ref = "estudantes"),
+                Field("classe_id", "Disciplina", FT.REF, ref = "classes"),
+                Field("trimestre", "Trimestre"),
+                Field("semestre", "Semestre"),
+                Field("avaliacao_1", "Avaliação 1", FT.NUMBER),
+                Field("avaliacao_2", "Avaliação 2", FT.NUMBER),
+                Field("avaliacao_3", "Avaliação 3", FT.NUMBER),
+                Field("nota_exame", "Nota de exame", FT.NUMBER),
+                Field("nota_reavaliacao", "Reavaliação", FT.NUMBER),
+                Field("media_final", "Média final", FT.NUMBER),
+                Field("situacao", "Situação"),
+                Field("observacao", "Observação", FT.LONG),
+            ),
+            Roles.ALL, emptySet(),
+            canCreate = false, canDelete = false,
+            readOnlyNote = "As médias e a situação são calculadas pelo sistema web (regras por tipo de instituição). No telemóvel as pautas são apenas de consulta.",
+        ),
+        Module(
+            "assiduidade", "Controlo de Assiduidade", Icons.Filled.Fingerprint, "assiduidade_logs",
+            listOf("estudante_nome", "estudante_id"), listOf("data", "status", "tipo"),
+            listOf(
+                Field("estudante_id", "Estudante", FT.REF, ref = "estudantes", required = true),
+                Field("turma_id", "Turma", FT.REF, ref = "turmas"),
+                Field("data", "Data", FT.DATE, required = true),
+                Field("status", "Estado", FT.SELECT, listOf("Presente", "Ausente", "Atrasado", "Justificado")),
+                Field("tipo", "Tipo de registo"),
+                Field("observacao", "Observação", FT.LONG),
+            ),
+            Roles.STAFF_DOC + "pai" + "estudante", Roles.STAFF_DOC,
+            canDelete = false,
+            readOnlyNote = "Registos de assiduidade são só de acréscimo (append-only) para preservar o histórico.",
+        ),
+        Module(
+            "processos", "Processo Individual", Icons.Filled.FolderOpen, "processos_aluno",
+            listOf("tipo"), listOf("status", "data"),
+            listOf(
+                Field("estudante_id", "Estudante", FT.REF, ref = "estudantes", required = true),
+                Field("tipo", "Tipo", FT.SELECT, listOf("Matrícula", "Transferência", "Suspensão", "Conclusão", "Desistência", "Justificativa de Ausência"), required = true),
+                Field("data", "Data", FT.DATE, required = true),
+                Field("status", "Estado", FT.SELECT, listOf("Solicitação", "Análise", "Aprovado", "Rejeitado", "Concluído")),
+                Field("detalhes", "Detalhes", FT.LONG),
+                Field("observacao", "Observação", FT.LONG),
+            ),
+            Roles.STAFF, Roles.STAFF,
+            createdKey = "criado_em",
+        ),
+        Module(
+            "biblioteca", "Biblioteca", Icons.Filled.MenuBook, "livros",
+            listOf("titulo"), listOf("autor", "categoria"),
+            listOf(
+                Field("titulo", "Título", required = true),
+                Field("autor", "Autor", required = true),
+                Field("editora", "Editora"),
+                Field("categoria", "Categoria"),
+                Field("idioma", "Idioma"),
+                Field("isbn", "ISBN"),
+                Field("numero_paginas", "Nº de páginas", FT.NUMBER),
+                Field("sinopse", "Sinopse", FT.LONG),
+                Field("destaque", "Em destaque", FT.BOOL),
+            ),
+            Roles.ALL, Roles.STAFF,
+            createdKey = "criado_em",
+        ),
+        Module(
+            "faturas", "Faturas & Propinas", Icons.Filled.Receipt, "faturas_estudantes",
+            listOf("descricao"), listOf("valor", "status", "data_vencimento"),
+            listOf(
+                Field("descricao", "Descrição", required = true),
+                Field("estudante_id", "Estudante", FT.REF, ref = "estudantes", required = true),
+                Field("valor", "Valor", FT.NUMBER, required = true),
+                Field("data_vencimento", "Vencimento", FT.DATE, required = true),
+                Field("status", "Estado", FT.SELECT, listOf("Pendente", "Pago", "Atrasado")),
+                Field("data_pagamento", "Data de pagamento", FT.DATE),
+                Field("metodo_pagamento", "Método de pagamento"),
+                Field("recibo_numero", "Nº do recibo"),
+            ),
+            Roles.FIN + "pai" + "estudante", Roles.FIN,
+            canDelete = false,
+            readOnlyNote = "O estado de pagamento por gateway é definido pelo servidor (webhook).",
+        ),
+        Module(
+            "notificacoes", "Notificações", Icons.Filled.Notifications, "notificacoes",
+            listOf("titulo"), listOf("mensagem"),
+            listOf(
+                Field("titulo", "Título"),
+                Field("mensagem", "Mensagem", FT.LONG),
+                Field("tipo", "Tipo"),
+                Field("lido", "Lida", FT.BOOL),
+            ),
+            Roles.ALL, Roles.ALL,
+            canCreate = false, canDelete = false,
+            editOnly = setOf("lido"),
+        ),
+        Module(
+            "support_portal", "Suporte", Icons.Filled.SupportAgent, "support_tickets",
+            listOf("assunto", "titulo"), listOf("status", "prioridade"),
+            listOf(
+                Field("assunto", "Assunto", required = true),
+                Field("descricao", "Descrição", FT.LONG, required = true),
+                Field("prioridade", "Prioridade", FT.SELECT, listOf("baixa", "normal", "alta", "urgente")),
+                Field("status", "Estado"),
+            ),
+            Roles.ALL, Roles.ALL,
+            canDelete = false,
+        ),
+    )
+
+    fun byId(id: String) = all.firstOrNull { it.id == id }
+
+    /** Coleções que o app sincroniza. */
+    val collections: Set<String> = all.map { it.collection }.toSet() + setOf("classes", "classes_escolares", "turmas", "docentes", "estudantes", "escolas", "cursos", "provincias", "salas")
+
+    fun visibleFor(role: String): List<Module> = all.filter { role in it.viewRoles }
+    fun canWrite(m: Module, role: String) = role in m.writeRoles
+}
