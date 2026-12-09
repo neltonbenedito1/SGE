@@ -263,16 +263,6 @@ fun HomeScreen(repo: Repo, padding: PaddingValues, modules: List<Module>, lockAv
     }.filter { it.module == null || modules.any { mm -> mm.id == it.module } }
 
     Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column {
-            Text("Olá, ${repo.userName.substringBefore(' ').ifBlank { "bem-vindo" }}", color = c.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text(repo.institutionName.ifBlank { roleLabel(role) }, color = c.textMuted, fontSize = 13.sp)
-        }
-        if (repo.isSuperAdmin) {
-            SgeCard { Text("Conta de plataforma: a gestão global (instituições, planos, faturação) está disponível no painel web.", color = c.textSecondary, modifier = Modifier.padding(16.dp)) }
-        }
-        if (!lockAvailable) {
-            SgeCard { Text("Este telemóvel não tem bloqueio de ecrã. Defina um PIN, padrão ou biometria nas definições do Android para proteger os dados da escola.", color = c.warning, fontSize = 13.sp, modifier = Modifier.padding(14.dp)) }
-        }
         cards.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                 pair.forEach { k ->
@@ -287,23 +277,8 @@ fun HomeScreen(repo: Repo, padding: PaddingValues, modules: List<Module>, lockAv
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
-        SectionTitle("Módulos")
-        modules.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                pair.forEach { m ->
-                    SgeCard(Modifier.weight(1f), onClick = { onOpenModule(m.id) }) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(m.icon, null, tint = c.textSecondary)
-                            Text(m.label, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 10.dp), maxLines = 2)
-                        }
-                    }
-                }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-        if (sync.lastSyncMs > 0) {
-            Text("Última sincronização: " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(sync.lastSyncMs)), color = c.textMuted, fontSize = 12.sp)
-        }
+        SectionTitle("Localização das escolas")
+        SchoolsMap(repo, version)
     }
 }
 

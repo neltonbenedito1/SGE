@@ -9,6 +9,22 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  AuthzCtx,
+  canReadCollection,
+  canWriteCollection,
+  decodeCursor,
+  encodeCursor,
+  isScopedRole,
+  linkedStudentIds,
+  mintFirebaseCustomToken,
+  normalizeRole,
+  parseServiceAccount,
+  sanitizePayload,
+  scopeDocs,
+  tenantFieldFor,
+  updatedFieldFor,
+} from './lib/mobileSync';
 
 export interface Env {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
@@ -20,6 +36,8 @@ export interface Env {
   GEMINI_API_KEY?: string;
   QR_SIGNING_SECRET?: string;
   MOBILE_SYNC_API_URL?: string;
+  /** JSON da conta de serviço Firebase (secret). Necessário para emitir custom tokens ao app mobile. */
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -177,6 +195,131 @@ async function fsQueryWhereEq(collection: string, field: string, value: string, 
   if (!res.ok) return [];
   const rows: any[] = await res.json();
   return rows.filter((r) => r?.document).map((r) => fromFirestoreDoc(r.document));
+}
+
+
+/** Executa uma structuredQuery. `indexMissing` ⇒ falta índice composto (FAILED_PRECONDITION). */
+async function fsRunStructuredQuery(structuredQuery: Record<string, any>): Promise<{ docs: Array<Record<string, any>>; indexMissing: boolean; ok: boolean }> {
+  const res = await fetch(`${FIRESTORE_REST_BASE}:runQuery`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredQuery }),
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    return { docs: [], indexMissing: res.status === 400 && /index|FAILED_PRECONDITION/i.test(txt), ok: false };
+  }
+  const rows: any[] = await res.json();
+  return { docs: rows.filter((r) => r?.document).map((r) => fromFirestoreDoc(r.document)), indexMissing: false, ok: true };
+}
+
+async function fsListAll(collection: string, limitCount = 100): Promise<Array<Record<string, any>>> {
+  const r = await fsRunStructuredQuery({ from: [{ collectionId: collection }], limit: limitCount });
+  return r.docs;
+}
+
+const fsDocRef = (collection: string, id: string) =>
+  `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/${collection}/${id}`;
+
+interface MobilePage {
+  docs: Array<Record<string, any>>;
+  hasMore: boolean;
+  nextCursor: string | null;
+  mode: 'indexed' | 'scan';
+}
+
+/**
+ * Página de documentos de um tenant, com cursor.
+ *  - sem `since`: ordena por __name__ (índice automático) e pagina por cursor.
+ *  - com `since`: consulta indexada (tenant==, updated>since) ordenada por (updated, __name__);
+ *    se o índice composto não existir, recua para varrer por __name__ e filtrar em memória.
+ */
+async function fsTenantPage(
+  col: string, tenantId: string, since: string, cursorRaw: string, limitCount: number,
+): Promise<MobilePage> {
+  const tenantField = tenantFieldFor(col);
+  const updatedField = updatedFieldFor(col);
+  const cursor = decodeCursor(cursorRaw);
+  const tenantFilter = { fieldFilter: { field: { fieldPath: tenantField }, op: 'EQUAL', value: { stringValue: tenantId } } };
+
+  const finish = (raw: Array<Record<string, any>>, mode: 'indexed' | 'scan', keepFn?: (d: Record<string, any>) => boolean): MobilePage => {
+    const last = raw[raw.length - 1];
+    const hasMore = raw.length >= limitCount;
+    const docs = keepFn ? raw.filter(keepFn) : raw;
+    const next = hasMore && last
+      ? encodeCursor(mode === 'indexed' ? { u: String(last[updatedField] ?? ''), n: String(last.id) } : { n: String(last.id) })
+      : null;
+    return { docs, hasMore, nextCursor: next, mode };
+  };
+
+  if (since && !(cursor && cursor.u === undefined)) {
+    const sq: Record<string, any> = {
+      from: [{ collectionId: col }],
+      where: {
+        compositeFilter: {
+          op: 'AND',
+          filters: [
+            tenantFilter,
+            { fieldFilter: { field: { fieldPath: updatedField }, op: 'GREATER_THAN', value: { stringValue: since } } },
+          ],
+        },
+      },
+      orderBy: [
+        { field: { fieldPath: updatedField }, direction: 'ASCENDING' },
+        { field: { fieldPath: '__name__' }, direction: 'ASCENDING' },
+      ],
+      limit: limitCount,
+    };
+    if (cursor?.u !== undefined) {
+      sq.startAt = { values: [{ stringValue: cursor.u }, { referenceValue: fsDocRef(col, cursor.n) }], before: false };
+    }
+    const r = await fsRunStructuredQuery(sq);
+    if (r.ok) return finish(r.docs, 'indexed');
+    if (!r.indexMissing) return { docs: [], hasMore: false, nextCursor: null, mode: 'indexed' };
+    // sem índice → continua em modo scan abaixo
+  }
+
+  const sq: Record<string, any> = {
+    from: [{ collectionId: col }],
+    where: tenantFilter,
+    orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+    limit: limitCount,
+  };
+  if (cursor) sq.startAt = { values: [{ referenceValue: fsDocRef(col, cursor.n) }], before: false };
+  const r = await fsRunStructuredQuery(sq);
+  const keep = since
+    ? (d: Record<string, any>) => String(d[updatedField] || d.updated_at || d.created_at || '') > since
+    : undefined;
+  return finish(r.docs, 'scan', keep);
+}
+
+/** Papel/permissões efectivos do utilizador do token (lê o utilizador actual para respeitar revogações). */
+async function loadMobileAuthz(tokenInfo: Record<string, any>): Promise<{ ctx: AuthzCtx; active: boolean }> {
+  const userId = String(tokenInfo.user_id || '');
+  const tenantId = String(tokenInfo.tenant_id || '');
+  const [user, categories] = await Promise.all([
+    userId ? fsGetDoc('users', userId) : Promise.resolve(null),
+    fsListAll('global_permissions', 100),
+  ]);
+  const active = !(user && (user.ativo === false || user.status === 'inativo' || user.status === 'bloqueado'));
+  const role = normalizeRole(user?.tipo || user?.role || tokenInfo.role);
+  return {
+    active,
+    ctx: { role, user, categories, userId, tenantId, email: String(tokenInfo.user_email || user?.email || '').toLowerCase() },
+  };
+}
+
+async function writeSyncTombstone(tenantId: string, col: string, docId: string, by: string, at: string) {
+  await fsSetDoc('sync_tombstones', `${tenantId}__${col}__${docId}`.slice(0, 700), {
+    tenant_id: tenantId, collection: col, doc_id: docId, deleted_at: at, deleted_by: by,
+  });
+}
+
+async function mobileTokenFromRequest(c: any) {
+  const authHeader = c.req.header('Authorization') || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const rawToken = String(c.req.header('x-mobile-token') || bearer || '').trim();
+  return verifyWorkerMobileToken(rawToken);
 }
 
 function randomHexWeb(byteLength: number): string {
@@ -744,8 +887,13 @@ app.get('/api/mobile/sync/config', (c) => {
       messagingSenderId: firebaseConfig.messagingSenderId,
       oAuthClientId: firebaseConfig.oAuthClientId,
     },
+    realtime: {
+      firebaseCustomToken: Boolean(parseServiceAccount(c.env?.FIREBASE_SERVICE_ACCOUNT_JSON)),
+      customTokenEndpoint: '/api/mobile/auth/firebase-token',
+    },
     sync: {
       mode: 'bidirectional-realtime',
+      pagination: { param: 'cursor', maxLimit: 500, tombstones: true },
       realtimeTransport: 'firestore-snapshot-listeners',
       offlineQueueStrategy: 'outbox-idempotent-upsert',
       conflictPolicy: {
@@ -906,10 +1054,7 @@ app.post('/api/mobile/sync/handshake', async (c) => {
 
 app.get('/api/mobile/sync/delta', async (c) => {
   try {
-    const authHeader = c.req.header('Authorization') || '';
-    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const rawToken = String(c.req.header('x-mobile-token') || bearer || '').trim();
-    const tokenInfo = await verifyWorkerMobileToken(rawToken);
+    const tokenInfo = await mobileTokenFromRequest(c);
     if (!tokenInfo) {
       return c.json({ ok: false, code: 'unauthorized', error: 'Token de acesso mobile inválido ou ausente.' }, 401);
     }
@@ -919,7 +1064,13 @@ app.get('/api/mobile/sync/delta', async (c) => {
       return c.json({ error: 'Colecção inválida para sincronização mobile.' }, 400);
     }
 
-    const isSuper = tokenInfo.role === 'super_admin' || tokenInfo.role === 'superadmin';
+    const { ctx, active } = await loadMobileAuthz(tokenInfo);
+    if (!active) return c.json({ ok: false, code: 'user_inactive', error: 'Conta desativada.' }, 401);
+    if (!canReadCollection(ctx, colName)) {
+      return c.json({ ok: false, code: 'forbidden_collection', error: 'Sem permissão para esta colecção.' }, 403);
+    }
+
+    const isSuper = ctx.role === 'super_admin';
     const requestedTenant = String(c.req.query('tenant_id') || '').trim();
     const tenantId = isSuper && requestedTenant ? requestedTenant : String(tokenInfo.tenant_id || '');
     if (!tenantId || tenantId === 'default') {
@@ -927,28 +1078,55 @@ app.get('/api/mobile/sync/delta', async (c) => {
     }
 
     const since = String(c.req.query('since') || '').trim();
+    const cursor = String(c.req.query('cursor') || '').trim();
     const rawLimit = parseInt(String(c.req.query('limit') || '100'), 10);
-    const pageLimit = Math.min(Math.max(1, isNaN(rawLimit) ? 100 : rawLimit), 250);
-    const tenantField = colName === 'planoAulas' ? 'tenantId' : 'tenant_id';
-    const updatedField = colName === 'planoAulas' ? 'updatedAt' : 'updated_at';
+    const pageLimit = Math.min(Math.max(1, isNaN(rawLimit) ? 100 : rawLimit), 500);
+    const updatedField = updatedFieldFor(colName);
 
     let items: Array<Record<string, any>> = [];
+    let hasMore = false;
+    let nextCursor: string | null = null;
+    let mode: 'indexed' | 'scan' | 'single' = 'indexed';
+
     if (colName === 'tenants') {
       const t = await fsGetDoc('tenants', tenantId);
       if (t) items = [t];
+      mode = 'single';
     } else {
-      items = await fsQueryWhereEq(colName, tenantField, tenantId, pageLimit);
+      const page = await fsTenantPage(colName, tenantId, since, cursor, pageLimit);
+      items = page.docs; hasMore = page.hasMore; nextCursor = page.nextCursor; mode = page.mode;
     }
 
-    if (since) {
-      items = items.filter((item) => String(item[updatedField] || item.updated_at || item.created_at || '') > since);
+    if (isScopedRole(ctx.role)) {
+      const students = await fsQueryWhereEq('estudantes', 'tenant_id', tenantId, 1000);
+      items = scopeDocs(ctx, colName, items, linkedStudentIds(ctx, students));
+    }
+
+    // Exclusões feitas via mobile (tombstones). Só na primeira página para não repetir.
+    let deleted: Array<{ id: string; deleted_at: string }> = [];
+    if (!cursor && colName !== 'tenants') {
+      const tombs = await fsQueryWhereEq('sync_tombstones', 'tenant_id', tenantId, 500);
+      deleted = tombs
+        .filter((t) => t.collection === colName && (!since || String(t.deleted_at || '') > since))
+        .map((t) => ({ id: String(t.doc_id), deleted_at: String(t.deleted_at || '') }));
+    }
+
+    let maxUpdated = '';
+    for (const it of items) {
+      const u = String(it[updatedField] || it.updated_at || '');
+      if (u > maxUpdated) maxUpdated = u;
     }
 
     return c.json({
       collection: colName,
       tenantId,
       count: items.length,
-      items: items.slice(0, pageLimit),
+      items,
+      deleted,
+      hasMore,
+      nextCursor,
+      mode,
+      maxUpdated: maxUpdated || null,
       nextWatermark: new Date().toISOString(),
     });
   } catch (err: any) {
@@ -958,21 +1136,22 @@ app.get('/api/mobile/sync/delta', async (c) => {
 
 app.post('/api/mobile/sync/push', async (c) => {
   try {
-    const authHeader = c.req.header('Authorization') || '';
-    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const rawToken = String(c.req.header('x-mobile-token') || bearer || '').trim();
-    const tokenInfo = await verifyWorkerMobileToken(rawToken);
+    const tokenInfo = await mobileTokenFromRequest(c);
     if (!tokenInfo) {
       return c.json({ ok: false, code: 'unauthorized', error: 'Token de acesso mobile inválido ou ausente.' }, 401);
     }
 
+    const { ctx, active } = await loadMobileAuthz(tokenInfo);
+    if (!active) return c.json({ ok: false, code: 'user_inactive', error: 'Conta desativada.' }, 401);
+
     const tenantId = String(tokenInfo.tenant_id || '');
-    if (tenantId && tenantId !== 'super-admin' && tenantId !== 'global') {
-      const tDoc = await fsGetDoc('tenants', tenantId);
-      const expRaw = tDoc?.data_renovacao || tDoc?.data_vencimento || tDoc?.data_expiracao;
-      if (expRaw && new Date(expRaw).getTime() < Date.now()) {
-        return c.json({ code: 'subscription_expired', error: 'Função indisponível: a subscrição da instituição expirou.' }, 403);
-      }
+    if (!tenantId || tenantId === 'default' || tenantId === 'super-admin' || tenantId === 'global') {
+      return c.json({ ok: false, code: 'tenant_required', error: 'A edição mobile exige uma instituição activa.' }, 403);
+    }
+    const tDoc = await fsGetDoc('tenants', tenantId);
+    const expRaw = tDoc?.data_renovacao || tDoc?.data_vencimento || tDoc?.data_expiracao;
+    if (expRaw && new Date(expRaw).getTime() < Date.now()) {
+      return c.json({ code: 'subscription_expired', error: 'Função indisponível: a subscrição da instituição expirou.' }, 403);
     }
 
     const body = await c.req.json().catch(() => ({}));
@@ -989,10 +1168,14 @@ app.post('/api/mobile/sync/push', async (c) => {
       const docId = String(op?.docId || '').trim();
       const idempotencyKey = String(op?.idempotencyKey || `${colName}:${docId}:${nowIso}`).trim();
       const action = String(op?.action || 'upsert');
-      const payload = op?.payload && typeof op.payload === 'object' ? { ...op.payload } : {};
+      const rawPayload = op?.payload && typeof op.payload === 'object' ? op.payload : {};
 
-      if (!WORKER_SYNC_COLLECTIONS.has(colName) || !docId) {
+      if (!WORKER_SYNC_COLLECTIONS.has(colName) || !docId || docId.includes('/') || docId.length > 200) {
         results.push({ idempotencyKey, docId, status: 'rejected', reason: 'Colecção ou docId inválido' });
+        continue;
+      }
+      if (action !== 'upsert' && action !== 'delete') {
+        results.push({ idempotencyKey, docId, status: 'rejected', reason: 'Acção inválida' });
         continue;
       }
 
@@ -1004,24 +1187,42 @@ app.post('/api/mobile/sync/push', async (c) => {
         continue;
       }
 
-      const partitionKey = colName === 'planoAulas' ? 'tenantId' : 'tenant_id';
-      const updatedField = colName === 'planoAulas' ? 'updatedAt' : 'updated_at';
+      const partitionKey = tenantFieldFor(colName);
+      const updatedField = updatedFieldFor(colName);
+
+      // Isolamento multi-tenant: vale para criar, editar e apagar.
+      const existingDoc = colName === 'tenants' ? null : await fsGetDoc(colName, docId);
+      if (existingDoc && existingDoc[partitionKey] && existingDoc[partitionKey] !== tenantId && ctx.role !== 'super_admin') {
+        results.push({ idempotencyKey, docId, status: 'rejected', reason: 'Violação de isolamento multi-tenant' });
+        continue;
+      }
+
+      const writeAction = action === 'delete' ? 'delete' : existingDoc ? 'update' : 'create';
+      if (!canWriteCollection(ctx, colName, writeAction, !!existingDoc)) {
+        results.push({ idempotencyKey, docId, status: 'rejected', reason: `Sem permissão (${ctx.role}) para ${writeAction} em ${colName}` });
+        continue;
+      }
 
       if (action === 'delete') {
-        const existingDoc = await fsGetDoc(colName, docId);
-        if (existingDoc && existingDoc[partitionKey] && existingDoc[partitionKey] !== tenantId && tokenInfo.role !== 'super_admin') {
-          results.push({ idempotencyKey, docId, status: 'rejected', reason: 'Violação de isolamento multi-tenant' });
+        if (existingDoc) await fsDeleteDoc(colName, docId);
+        await writeSyncTombstone(tenantId, colName, docId, String(tokenInfo.user_id || ''), nowIso);
+      } else {
+        const clean = sanitizePayload(rawPayload);
+        if (!clean.ok) {
+          results.push({ idempotencyKey, docId, status: 'rejected', reason: clean.reason });
           continue;
         }
-        await fsDeleteDoc(colName, docId);
-      } else {
-        await fsPatchDoc(colName, docId, {
-          ...payload,
+        const wrote = await fsPatchDoc(colName, docId, {
+          ...clean.value,
           [partitionKey]: tenantId,
           [updatedField]: nowIso,
           synced_via: 'mobile_outbox_worker',
           synced_by: tokenInfo.user_id,
         });
+        if (!wrote) {
+          results.push({ idempotencyKey, docId, status: 'rejected', reason: 'Falha ao gravar no Firestore' });
+          continue;
+        }
       }
 
       await fsSetDoc('idempotency_keys', idemKeyId, {
@@ -1043,6 +1244,55 @@ app.post('/api/mobile/sync/push', async (c) => {
     });
   } catch (err: any) {
     return c.json({ error: err?.message || 'Erro ao aplicar operações mobile.' }, 500);
+  }
+});
+
+/**
+ * Sessão Firebase para o app: devolve um Custom Token com os claims do utilizador
+ * (tenant_id, role). O app faz signInWithCustomToken e passa a receber alterações
+ * do Firestore em tempo real (snapshot listeners).
+ * Requer o secret FIREBASE_SERVICE_ACCOUNT_JSON; sem ele responde 501 e o app usa polling.
+ */
+app.post('/api/mobile/auth/firebase-token', async (c) => {
+  try {
+    const tokenInfo = await mobileTokenFromRequest(c);
+    if (!tokenInfo) {
+      return c.json({ ok: false, code: 'unauthorized', error: 'Token de acesso mobile inválido ou ausente.' }, 401);
+    }
+    const sa = parseServiceAccount(c.env?.FIREBASE_SERVICE_ACCOUNT_JSON);
+    if (!sa) {
+      return c.json({ ok: false, code: 'firebase_not_configured', error: 'Sessão Firebase não configurada no servidor.' }, 501);
+    }
+    const { ctx, active } = await loadMobileAuthz(tokenInfo);
+    if (!active) return c.json({ ok: false, code: 'user_inactive', error: 'Conta desativada.' }, 401);
+
+    const uid = String(tokenInfo.user_id || '');
+    if (!uid) return c.json({ ok: false, code: 'invalid_user', error: 'Utilizador inválido.' }, 400);
+
+    const claims: Record<string, any> = {
+      tenant_id: String(tokenInfo.tenant_id || ''),
+      role: ctx.role,
+      tipo: ctx.role,
+      mobile: true,
+    };
+    if (tokenInfo.escola_id) claims.escola_id = String(tokenInfo.escola_id);
+
+    const customToken = await mintFirebaseCustomToken(sa, uid, claims);
+    return c.json({
+      ok: true,
+      customToken,
+      uid,
+      expiresIn: 3600,
+      firebase: {
+        projectId: firebaseConfig.projectId,
+        apiKey: firebaseConfig.apiKey,
+        appId: firebaseConfig.appId,
+        storageBucket: firebaseConfig.storageBucket,
+        firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
+      },
+    });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Erro ao emitir token Firebase.' }, 500);
   }
 });
 

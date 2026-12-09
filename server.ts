@@ -17,7 +17,11 @@ import helmet from "helmet";
 import cors from "cors";
 import { initializeApp, getApps, App } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { getFirestore, FieldValue } from "firebase-admin/firestore";
+import { getFirestore, FieldValue, FieldPath } from "firebase-admin/firestore";
+import {
+  AuthzCtx, canReadCollection, canWriteCollection, decodeCursor, encodeCursor, isScopedRole, linkedStudentIds,
+  normalizeRole, sanitizePayload, scopeDocs, tenantFieldFor, updatedFieldFor,
+} from "./src/lib/mobileSync";
 
 import {
   requireAuth,
@@ -3421,6 +3425,10 @@ const MOBILE_SYNC_COLLECTIONS = new Set([
   "configuracoes",
   "support_tickets",
   "support_messages",
+  "inscricoes_cadeiras",
+  "avaliacoes",
+  "faq_categories",
+  "faq_articles",
 ]);
 
 // Autenticação Mobile via Token Pessoal (`syse_...`) -> devolve sessão + todos os dados do utilizador
@@ -3771,12 +3779,36 @@ app.post("/api/mobile/sync/handshake", requireAuth, async (req: Request, res: Re
   }
 });
 
+/** Papel/permissões efectivos (lê o utilizador actual para respeitar revogações). */
+async function loadMobileAuthzAdmin(caller: { uid: string; role?: string; tenant_id?: string; email?: string }): Promise<{ ctx: AuthzCtx; active: boolean }> {
+  const db = getFirestoreInstance();
+  const [userSnap, catSnap] = await Promise.all([
+    caller.uid ? db.collection("users").doc(caller.uid).get() : Promise.resolve(null),
+    db.collection("global_permissions").limit(100).get(),
+  ]);
+  const user = userSnap && userSnap.exists ? ({ id: userSnap.id, ...userSnap.data() } as Record<string, any>) : null;
+  const active = !(user && (user.ativo === false || user.status === "inativo" || user.status === "bloqueado"));
+  return {
+    active,
+    ctx: {
+      role: normalizeRole(user?.tipo || user?.role || caller.role),
+      user,
+      categories: catSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      userId: caller.uid,
+      tenantId: String(caller.tenant_id || ""),
+      email: String(caller.email || user?.email || "").toLowerCase(),
+    },
+  };
+}
+
 app.get("/api/mobile/sync/delta", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const caller = req.user!;
+    const { ctx, active } = await loadMobileAuthzAdmin(caller as any);
+    if (!active) return res.status(401).json({ ok: false, code: "user_inactive", error: "Conta desativada." });
+
     const requestedTenant = typeof req.query.tenant_id === "string" ? req.query.tenant_id.trim() : "";
-    const isSuper = caller.role === "super_admin" || caller.role === "superadmin";
-    const tenantId = isSuper && requestedTenant ? requestedTenant : caller.tenant_id;
+    const tenantId = ctx.role === "super_admin" && requestedTenant ? requestedTenant : caller.tenant_id;
     if (!tenantId || tenantId === "default") {
       return res.status(403).json({ error: "Identificador de tenant obrigatório." });
     }
@@ -3785,26 +3817,83 @@ app.get("/api/mobile/sync/delta", requireAuth, forbidAssistantRole, async (req: 
     if (!MOBILE_SYNC_COLLECTIONS.has(colName)) {
       return res.status(400).json({ error: "Colecção inválida para sincronização mobile." });
     }
-
-    const since = typeof req.query.since === "string" ? req.query.since.trim() : "";
-    const rawLimit = parseInt(String(req.query.limit || "100"), 10);
-    const pageLimit = Math.min(Math.max(1, isNaN(rawLimit) ? 100 : rawLimit), 250);
-    const tenantField = colName === "planoAulas" ? "tenantId" : "tenant_id";
-    const updatedField = colName === "planoAulas" ? "updatedAt" : "updated_at";
-
-    const db = getFirestoreInstance();
-    let q: FirebaseFirestore.Query = db.collection(colName).where(tenantField, "==", tenantId);
-    if (since) {
-      q = q.where(updatedField, ">", since).orderBy(updatedField, "asc");
+    if (!canReadCollection(ctx, colName)) {
+      return res.status(403).json({ ok: false, code: "forbidden_collection", error: "Sem permissão para esta colecção." });
     }
 
-    const snap = await q.limit(pageLimit).get();
-    const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const since = typeof req.query.since === "string" ? req.query.since.trim() : "";
+    const cursorRaw = typeof req.query.cursor === "string" ? req.query.cursor.trim() : "";
+    const cursor = decodeCursor(cursorRaw);
+    const rawLimit = parseInt(String(req.query.limit || "100"), 10);
+    const pageLimit = Math.min(Math.max(1, isNaN(rawLimit) ? 100 : rawLimit), 500);
+    const tenantField = tenantFieldFor(colName);
+    const updatedField = updatedFieldFor(colName);
+
+    const db = getFirestoreInstance();
+    const base = db.collection(colName).where(tenantField, "==", tenantId);
+    let mode: "indexed" | "scan" = "indexed";
+    let docs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+
+    const runScan = async () => {
+      mode = "scan";
+      let q: FirebaseFirestore.Query = base.orderBy(FieldPath.documentId());
+      if (cursor) q = q.startAfter(cursor.n);
+      return (await q.limit(pageLimit).get()).docs;
+    };
+
+    if (since && !(cursor && cursor.u === undefined)) {
+      try {
+        let q: FirebaseFirestore.Query = base.where(updatedField, ">", since).orderBy(updatedField, "asc").orderBy(FieldPath.documentId());
+        if (cursor?.u !== undefined) q = q.startAfter(cursor.u, cursor.n);
+        docs = (await q.limit(pageLimit).get()).docs;
+      } catch (e: any) {
+        if (e?.code === 9 || /index/i.test(String(e?.message))) docs = await runScan(); else throw e;
+      }
+    } else {
+      docs = await runScan();
+    }
+
+    const rawItems = docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, any>));
+    const last = rawItems[rawItems.length - 1];
+    const hasMore = rawItems.length >= pageLimit;
+    const nextCursor = hasMore && last
+      ? encodeCursor(mode === "indexed" && since ? { u: String(last[updatedField] ?? ""), n: String(last.id) } : { n: String(last.id) })
+      : null;
+
+    let items = rawItems;
+    if (mode === "scan" && since) {
+      items = items.filter((d) => String(d[updatedField] || d.updated_at || d.created_at || "") > since);
+    }
+    if (isScopedRole(ctx.role)) {
+      const stu = await db.collection("estudantes").where("tenant_id", "==", tenantId).limit(1000).get();
+      items = scopeDocs(ctx, colName, items, linkedStudentIds(ctx, stu.docs.map((d) => ({ id: d.id, ...d.data() }))));
+    }
+
+    let deleted: Array<{ id: string; deleted_at: string }> = [];
+    if (!cursor) {
+      const tomb = await db.collection("sync_tombstones").where("tenant_id", "==", tenantId).where("collection", "==", colName).limit(500).get();
+      deleted = tomb.docs
+        .map((d) => d.data())
+        .filter((t) => !since || String(t.deleted_at || "") > since)
+        .map((t) => ({ id: String(t.doc_id), deleted_at: String(t.deleted_at || "") }));
+    }
+
+    let maxUpdated = "";
+    for (const it of items) {
+      const u = String(it[updatedField] || it.updated_at || "");
+      if (u > maxUpdated) maxUpdated = u;
+    }
+
     return res.json({
       collection: colName,
       tenantId,
       count: items.length,
       items,
+      deleted,
+      hasMore,
+      nextCursor,
+      mode,
+      maxUpdated: maxUpdated || null,
       nextWatermark: new Date().toISOString(),
     });
   } catch (err: any) {
@@ -3815,6 +3904,12 @@ app.get("/api/mobile/sync/delta", requireAuth, forbidAssistantRole, async (req: 
 app.post("/api/mobile/sync/push", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
   try {
     const caller = req.user!;
+    const { ctx, active } = await loadMobileAuthzAdmin(caller as any);
+    if (!active) return res.status(401).json({ ok: false, code: "user_inactive", error: "Conta desativada." });
+    if (!caller.tenant_id || ["default", "super-admin", "global"].includes(String(caller.tenant_id))) {
+      return res.status(403).json({ ok: false, code: "tenant_required", error: "A edição mobile exige uma instituição activa." });
+    }
+
     const { assertTenantSubscriptionNotExpired, TenantSubscriptionExpiredError } = await import("./server/services/subscriptionGuard");
     try {
       await assertTenantSubscriptionNotExpired(caller.tenant_id);
@@ -3839,10 +3934,14 @@ app.post("/api/mobile/sync/push", requireAuth, forbidAssistantRole, async (req: 
       const docId = String(op?.docId || "").trim();
       const idempotencyKey = String(op?.idempotencyKey || `${colName}:${docId}:${nowIso}`).trim();
       const action = String(op?.action || "upsert");
-      const payload = op?.payload && typeof op.payload === "object" ? { ...op.payload } : {};
+      const rawPayload = op?.payload && typeof op.payload === "object" ? op.payload : {};
 
-      if (!MOBILE_SYNC_COLLECTIONS.has(colName) || !docId) {
+      if (!MOBILE_SYNC_COLLECTIONS.has(colName) || !docId || docId.includes("/") || docId.length > 200) {
         results.push({ idempotencyKey, docId, status: "rejected", reason: "Colecção ou docId inválido" });
+        continue;
+      }
+      if (action !== "upsert" && action !== "delete") {
+        results.push({ idempotencyKey, docId, status: "rejected", reason: "Acção inválida" });
         continue;
       }
 
@@ -3853,21 +3952,34 @@ app.post("/api/mobile/sync/push", requireAuth, forbidAssistantRole, async (req: 
         continue;
       }
 
-      const tenantField = colName === "planoAulas" ? "tenantId" : "tenant_id";
-      const updatedField = colName === "planoAulas" ? "updatedAt" : "updated_at";
-      payload[tenantField] = caller.tenant_id;
-      payload[updatedField] = nowIso;
-
+      const tenantField = tenantFieldFor(colName);
+      const updatedField = updatedFieldFor(colName);
       const docRef = db.collection(colName).doc(docId);
+      const existing = await docRef.get();
+
+      if (existing.exists && existing.data()?.[tenantField] && existing.data()?.[tenantField] !== caller.tenant_id && ctx.role !== "super_admin") {
+        results.push({ idempotencyKey, docId, status: "rejected", reason: "cross_tenant_denied" });
+        continue;
+      }
+
+      const writeAction = action === "delete" ? "delete" : existing.exists ? "update" : "create";
+      if (!canWriteCollection(ctx, colName, writeAction, existing.exists)) {
+        results.push({ idempotencyKey, docId, status: "rejected", reason: `Sem permissão (${ctx.role}) para ${writeAction} em ${colName}` });
+        continue;
+      }
+
       if (action === "delete") {
-        const existing = await docRef.get();
-        if (existing.exists && existing.data()?.[tenantField] !== caller.tenant_id) {
-          results.push({ idempotencyKey, docId, status: "rejected", reason: "cross_tenant_denied" });
+        if (existing.exists) await docRef.delete();
+        await db.collection("sync_tombstones").doc(`${caller.tenant_id}__${colName}__${docId}`.slice(0, 700)).set({
+          tenant_id: caller.tenant_id, collection: colName, doc_id: docId, deleted_at: nowIso, deleted_by: caller.uid,
+        });
+      } else {
+        const clean = sanitizePayload(rawPayload);
+        if (!clean.ok) {
+          results.push({ idempotencyKey, docId, status: "rejected", reason: clean.reason });
           continue;
         }
-        await docRef.delete();
-      } else {
-        await docRef.set(payload, { merge: true });
+        await docRef.set({ ...clean.value, [tenantField]: caller.tenant_id, [updatedField]: nowIso }, { merge: true });
       }
 
       await idemRef.set({
@@ -3884,6 +3996,24 @@ app.post("/api/mobile/sync/push", requireAuth, forbidAssistantRole, async (req: 
     return res.json({ ok: true, processedAt: nowIso, results });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || "Erro ao aplicar alterações mobile." });
+  }
+});
+
+/** Sessão Firebase para o app mobile (tempo real via snapshot listeners). */
+app.post("/api/mobile/auth/firebase-token", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const caller = req.user!;
+    const { ctx, active } = await loadMobileAuthzAdmin(caller as any);
+    if (!active) return res.status(401).json({ ok: false, code: "user_inactive", error: "Conta desativada." });
+    const claims: Record<string, any> = { tenant_id: String(caller.tenant_id || ""), role: ctx.role, tipo: ctx.role, mobile: true };
+    const customToken = await getAuth().createCustomToken(caller.uid, claims);
+    const cfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), "firebase-applet-config.json"), "utf8"));
+    return res.json({
+      ok: true, customToken, uid: caller.uid, expiresIn: 3600,
+      firebase: { projectId: cfg.projectId, apiKey: cfg.apiKey, appId: cfg.appId, storageBucket: cfg.storageBucket, firestoreDatabaseId: cfg.firestoreDatabaseId },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao emitir token Firebase." });
   }
 });
 
