@@ -32,3 +32,13 @@ Outra API: `./gradlew assembleDebug -PSGE_API_URL=https://seu-dominio`.
 4. Sem listeners em tempo real: o token mobile não é uma sessão Firebase, por isso usa-se polling curto.
 5. Pautas (médias/situação) são só de consulta no app: o cálculo depende de regras da web.
 6. Ainda fora desta versão: leitor de QR (presença/crachá), biblioteca PDF, plano de aulas avançado, upload de anexos, permissões granulares por módulo (`hasPermission`), e painel super-admin.
+
+## Actualização: tempo real, QR, PDF, anexos, permissões, super-admin, pautas
+
+- **Tempo real:** o app abre uma sessão Firebase (custom token de `POST /api/mobile/auth/firebase-token`) e ouve mudanças por colecção; ao receber um evento faz logo um delta pela API. Exige o segredo `FIREBASE_SERVICE_ACCOUNT_JSON` no Worker (`wrangler secret put`); sem ele cai para consulta periódica. Faça deploy dos índices: `firebase deploy --only firestore:indexes`.
+- **Leitor QR:** menu "Leitor QR (presença)" (admin/director/docente) — mesmas regras de agenda, tolerância e duplicados da web.
+- **Biblioteca PDF:** botão "Ler PDF" no livro (edição activa mais recente, Base64 ou URL https).
+- **Anexos:** imagem/PDF até 10 MB nos pedidos de suporte, via Firebase Storage (precisa de sessão em tempo real).
+- **Permissões:** `GET /api/mobile/permissions` (papel + `modulo_acessos` + categorias globais); o servidor impõe o mesmo no push.
+- **Super-admin:** painel com instituições, mapa e suspender/reactivar.
+- **Pautas:** edição com a fórmula da web (escola/instituto/universidade). A publicação (notificações) e a retificação de pautas publicadas ficam só na web.
