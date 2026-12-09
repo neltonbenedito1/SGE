@@ -3470,6 +3470,61 @@ app.post("/api/mobile/auth/token-login", authLimiter, async (req: Request, res: 
   }
 });
 
+// Troca um Token Pessoal Mobile válido (`syse_...`) por um Firebase Custom Token (RS256 via Admin SDK)
+app.post("/api/mobile/auth/firebase-token", authLimiter, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const authHeader = req.headers.authorization;
+    const bearer = authHeader && authHeader.startsWith("Bearer ") ? authHeader.split("Bearer ")[1].trim() : "";
+    const rawToken = String(req.headers["x-mobile-token"] || bearer || req.body?.token || "").trim();
+
+    if (!rawToken) {
+      return res.status(400).json({ ok: false, code: "missing_token", error: "Token de acesso mobile obrigatório." });
+    }
+
+    const verified = await verifyUserAccessToken(rawToken);
+    if (!verified) {
+      return res.status(401).json({
+        ok: false,
+        code: "invalid_mobile_token",
+        error: "Token de acesso inválido, revogado ou expirado.",
+      });
+    }
+
+    const uid = String(verified.user.uid || "").trim();
+    const role = String(verified.user.role || "estudante");
+    const tenantId = String(verified.user.tenant_id || "default");
+    const claims: Record<string, any> = {
+      tenant_id: tenantId,
+      role,
+      tipo: role,
+      mobile: true,
+    };
+    if (verified.tokenRecord?.escola_id) {
+      claims.escola_id = String(verified.tokenRecord.escola_id);
+    }
+
+    try {
+      const adminAuth = getAuth(getFirebaseAdminInstance());
+      const customToken = await adminAuth.createCustomToken(uid, claims);
+      return res.json({
+        ok: true,
+        customToken,
+        expiresIn: 3600,
+        uid,
+        claims,
+      });
+    } catch (credErr: any) {
+      return res.status(501).json({
+        ok: false,
+        code: "firebase_not_configured",
+        error: credErr?.message || "Credenciais de conta de serviço Firebase não configuradas neste servidor.",
+      });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao gerar custom token Firebase." });
+  }
+});
+
 // Autenticação Mobile via E-mail/Senha -> devolve sessão + hint/novo token + todos os dados do utilizador
 app.post("/api/mobile/auth/login", authLimiter, async (req: Request, res: Response): Promise<any> => {
   try {

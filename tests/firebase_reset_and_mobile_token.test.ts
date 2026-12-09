@@ -158,5 +158,121 @@ describe('Reposição de Palavra-Passe via Firebase & Tokens Mobile Automáticos
       const pushRes = await worker.fetch(pushReq, emptyEnv as any, {});
       expect(pushRes.status).toBe(401);
     });
+
+    it('POST /api/mobile/auth/firebase-token retorna 400 sem token e 501 quando FIREBASE_SERVICE_ACCOUNT_JSON falta', async () => {
+      const missingReq = new Request('https://sge.neltonbenedito1.workers.dev/api/mobile/auth/firebase-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const missingRes = await worker.fetch(missingReq, emptyEnv as any, {});
+      expect(missingRes.status).toBe(400);
+
+      const noSecretReq = new Request('https://sge.neltonbenedito1.workers.dev/api/mobile/auth/firebase-token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-mobile-token': 'syse_0123456789abcdef.0123456789abcdef0123456789abcdef',
+        },
+        body: JSON.stringify({}),
+      });
+      const noSecretRes = await worker.fetch(noSecretReq, emptyEnv as any, {});
+      expect(noSecretRes.status).toBe(501);
+      const noSecretBody: any = await noSecretRes.json();
+      expect(noSecretBody.code).toBe('firebase_not_configured');
+    });
+
+    it('POST /api/mobile/auth/firebase-token assina custom token RS256 com claims corretas quando token mobile e segredo sao validos', async () => {
+      const { generateKeyPairSync, createHash, verify } = await import('crypto');
+      const { privateKey, publicKey } = generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      });
+
+      const rawToken = 'syse_aabbccddeeff0011.2233445566778899aabbccddeeff00112233';
+      const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return new Response(JSON.stringify({ access_token: 'mock_google_access_token', expires_in: 3600 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/user_access_tokens/aabbccddeeff0011')) {
+          return new Response(
+            JSON.stringify({
+              name: 'projects/sentinel-fef50/databases/db/documents/user_access_tokens/aabbccddeeff0011',
+              fields: {
+                user_id: { stringValue: 'uid_docente_99' },
+                tenant_id: { stringValue: 'tenant_escola_1' },
+                role: { stringValue: 'docente' },
+                escola_id: { stringValue: 'esc_1' },
+                token_hash: { stringValue: tokenHash },
+                ativo: { booleanValue: true },
+                revoked: { booleanValue: false },
+                expires_at: { stringValue: new Date(Date.now() + 86400_000).toISOString() },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('Not Found', { status: 404 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const envWithSa = {
+        ...emptyEnv,
+        FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+          project_id: 'sentinel-fef50',
+          client_email: 'sge-mobile-token-signer@sentinel-fef50.iam.gserviceaccount.com',
+          private_key: privateKey,
+        }),
+      };
+
+      const req = new Request('https://sge.neltonbenedito1.workers.dev/api/mobile/auth/firebase-token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-mobile-token': rawToken,
+        },
+        body: JSON.stringify({}),
+      });
+
+      const res = await worker.fetch(req, envWithSa as any, {});
+      expect(res.status).toBe(200);
+      const data: any = await res.json();
+      expect(data.ok).toBe(true);
+      expect(data.uid).toBe('uid_docente_99');
+      expect(data.expiresIn).toBe(3600);
+      expect(data.claims).toEqual({
+        tenant_id: 'tenant_escola_1',
+        role: 'docente',
+        tipo: 'docente',
+        mobile: true,
+        escola_id: 'esc_1',
+      });
+
+      const parts = String(data.customToken).split('.');
+      expect(parts).toHaveLength(3);
+      const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      expect(header).toEqual({ alg: 'RS256', typ: 'JWT' });
+      expect(payload.iss).toBe('sge-mobile-token-signer@sentinel-fef50.iam.gserviceaccount.com');
+      expect(payload.aud).toBe('https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit');
+      expect(payload.uid).toBe('uid_docente_99');
+      expect(payload.claims).toEqual(data.claims);
+
+      const sigValid = verify(
+        'RSA-SHA256',
+        Buffer.from(`${parts[0]}.${parts[1]}`),
+        publicKey,
+        Buffer.from(parts[2], 'base64url')
+      );
+      expect(sigValid).toBe(true);
+    });
   });
 });
+

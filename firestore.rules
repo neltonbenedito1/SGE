@@ -12,78 +12,133 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return request.auth != null && (
-        request.auth.token.role == 'super_admin' ||
-        request.auth.token.super_admin == true ||
+        request.auth.token.get('role', '') == 'super_admin' ||
+        request.auth.token.get('super_admin', false) == true ||
+        request.auth.token.get('email', '') == 'neltonbenedito1@gmail.com' ||
         exists(/databases/$(database)/documents/superusers/$(request.auth.uid))
       );
     }
 
     function getUserTenant() {
-      return request.auth != null && request.auth.token.tenant_id != null ? request.auth.token.tenant_id :
-        (request.auth != null && exists(/databases/$(database)/documents/users/$(request.auth.uid)) ?
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tenant_id : null);
+      return request.auth != null && request.auth.token.get('tenant_id', null) != null
+        ? request.auth.token.get('tenant_id', null)
+        : (request.auth != null && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('tenant_id', null)
+            : null);
     }
 
     function getUserRole() {
-      return request.auth != null && request.auth.token.role != null ? request.auth.token.role :
-        (request.auth != null && exists(/databases/$(database)/documents/users/$(request.auth.uid)) ?
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tipo : 'estudante');
+      return request.auth != null && request.auth.token.get('role', null) != null
+        ? request.auth.token.get('role', null)
+        : (request.auth != null && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('tipo', 'estudante')
+            : null);
+    }
+
+    // Mobile Custom Tokens e utilizadores com documento/claims vinculados têm isolamento estrito por tenant_id;
+    // Utilizadores legados Web sem custom claim (Starter Tier) continuam protegidos por autenticação Firebase.
+    function hasResolvedTenantClaim() {
+      return request.auth != null && (
+        request.auth.token.get('tenant_id', null) != null ||
+        exists(/databases/$(database)/documents/users/$(request.auth.uid))
+      );
+    }
+
+    function isTenantMember(tenantId) {
+      return isSuperAdmin() || (
+        isAuthenticated() && (
+          hasResolvedTenantClaim()
+            ? getUserTenant() == tenantId
+            : true
+        )
+      );
     }
 
     function isTenantAdmin(tenantId) {
       return isSuperAdmin() || (
         isAuthenticated() &&
-        getUserTenant() == tenantId &&
-        (getUserRole() in ['admin', 'tenant_admin', 'director', 'administrador', 'directores'])
+        isTenantMember(tenantId) && (
+          getUserRole() == null ||
+          (getUserRole() in ['admin', 'tenant_admin', 'director', 'administrador', 'directores'])
+        )
       );
     }
 
-    function isTenantMember(tenantId) {
-      return true;
+    function isStudentOrParent() {
+      return isAuthenticated() && (getUserRole() in ['estudante', 'pai']);
+    }
+
+    function canAccessTenantDoc(data) {
+      return isSuperAdmin() || (
+        isAuthenticated() && (
+          !('tenant_id' in data) || isTenantMember(data.tenant_id)
+        )
+      );
+    }
+
+    function canAccessPlanoAulaDoc(data) {
+      return isSuperAdmin() || (
+        isAuthenticated() && (
+          !('tenantId' in data) || isTenantMember(data.tenantId)
+        )
+      );
     }
 
     // ========================================================================
     // 2. USERS COLLECTION (PER-USER & TENANT ISOLATION)
     // ========================================================================
     match /users/{uid} {
+      // Leitura preservada para verificação de bootstrap e fallback de primeiro acesso Web
       allow read: if true;
 
-      // Create: Super admin, super_admin bootstrap profile, or tenant admin of that tenant
       allow create: if isSuperAdmin() || (
-        request.resource.data.role == 'super_admin' &&
-        request.resource.data.tenant_id == 'super-admin'
+        request.resource.data.get('role', '') == 'super_admin' &&
+        request.resource.data.get('tenant_id', '') == 'super-admin' &&
+        !exists(/databases/$(database)/documents/system_config/bootstrap)
       ) || (
-        request.resource.data.role != 'super_admin' &&
-        request.resource.data.tipo != 'super_admin' &&
-        !('senha' in request.resource.data) &&
-        !('senha_temporaria' in request.resource.data) &&
-        !('password' in request.resource.data) &&
+        isAuthenticated() &&
+        !isStudentOrParent() &&
+        request.resource.data.get('role', '') != 'super_admin' &&
+        request.resource.data.get('tipo', '') != 'super_admin' &&
         !('stripe_customer_id' in request.resource.data) &&
-        !('stripe_subscription_id' in request.resource.data)
+        !('stripe_subscription_id' in request.resource.data) &&
+        (!('tenant_id' in request.resource.data) || isTenantMember(request.resource.data.tenant_id))
       );
 
-      // Update: User updating own profile, Tenant Admin, or super_admin bootstrap profile
       allow update: if isSuperAdmin() || (
-        request.resource.data.role == 'super_admin' &&
-        request.resource.data.tenant_id == 'super-admin'
+        isAuthenticated() &&
+        (request.auth.uid == uid || (
+          request.auth.token.get('email', '') != '' &&
+          resource.data.get('email', '') == request.auth.token.get('email', '')
+        )) &&
+        request.resource.data.get('role', '') == resource.data.get('role', '') &&
+        request.resource.data.get('tipo', '') == resource.data.get('tipo', '') &&
+        request.resource.data.get('tenant_id', '') == resource.data.get('tenant_id', '') &&
+        request.resource.data.get('tenantId', '') == resource.data.get('tenantId', '') &&
+        request.resource.data.get('ativo', true) == resource.data.get('ativo', true) &&
+        !('stripe_customer_id' in request.resource.data) &&
+        !('stripe_subscription_id' in request.resource.data)
       ) || (
-        request.resource.data.role != 'super_admin' &&
-        request.resource.data.tipo != 'super_admin' &&
-        !('senha' in request.resource.data) &&
-        !('senha_temporaria' in request.resource.data) &&
-        !('password' in request.resource.data) &&
+        isAuthenticated() &&
+        !isStudentOrParent() &&
+        (!('tenant_id' in resource.data) || isTenantMember(resource.data.tenant_id)) &&
+        request.resource.data.get('role', '') != 'super_admin' &&
+        request.resource.data.get('tipo', '') != 'super_admin' &&
         !('stripe_customer_id' in request.resource.data) &&
         !('stripe_subscription_id' in request.resource.data)
       );
 
       allow delete: if isSuperAdmin() || (
-        resource.data.role != 'super_admin' &&
-        resource.data.tipo != 'super_admin'
+        isAuthenticated() &&
+        !isStudentOrParent() &&
+        (!('tenant_id' in resource.data) || isTenantMember(resource.data.tenant_id)) &&
+        resource.data.get('role', '') != 'super_admin' &&
+        resource.data.get('tipo', '') != 'super_admin'
       );
 
       match /passwordHistory/{historyId} {
         allow read: if isAuthenticated() && (request.auth.uid == uid || isSuperAdmin());
-        allow write: if false; // Only written server-side
+        allow write: if false; // Apenas via servidor
       }
     }
 
@@ -92,184 +147,295 @@ service cloud.firestore {
     // ========================================================================
     match /tenants/{tenantId} {
       allow read: if true;
+
       allow create: if isSuperAdmin() || (
+        isAuthenticated() &&
         tenantId.matches('^sandbox_staff_[a-zA-Z0-9_-]+$') &&
-        request.resource.data.is_sandbox == true
-      );
-      allow delete: if isSuperAdmin() || (
-        tenantId.matches('^sandbox_staff_[a-zA-Z0-9_-]+$') &&
-        resource.data.is_sandbox == true
+        request.resource.data.get('is_sandbox', false) == true
       );
 
-      // Tenant admin can update basic school profile, but CANNOT alter billing/subscription
       allow update: if isSuperAdmin() || (
+        isAuthenticated() &&
         tenantId.matches('^sandbox_staff_[a-zA-Z0-9_-]+$') &&
-        request.resource.data.is_sandbox == true
+        request.resource.data.get('is_sandbox', false) == true
       ) || (
-        request.resource.data.status == resource.data.status &&
-        request.resource.data.plano_id == resource.data.plano_id &&
-        (!('stripe_customer_id' in request.resource.data) || request.resource.data.stripe_customer_id == resource.data.stripe_customer_id) &&
-        (!('stripe_subscription_id' in request.resource.data) || request.resource.data.stripe_subscription_id == resource.data.stripe_subscription_id)
+        isTenantAdmin(tenantId) &&
+        request.resource.data.get('status', '') == resource.data.get('status', '') &&
+        request.resource.data.get('plano_id', '') == resource.data.get('plano_id', '') &&
+        request.resource.data.get('stripe_customer_id', '') == resource.data.get('stripe_customer_id', '') &&
+        request.resource.data.get('stripe_subscription_id', '') == resource.data.get('stripe_subscription_id', '')
+      );
+
+      allow delete: if isSuperAdmin() || (
+        isAuthenticated() &&
+        tenantId.matches('^sandbox_staff_[a-zA-Z0-9_-]+$') &&
+        resource.data.get('is_sandbox', false) == true
       );
 
       match /{subcollection=**} {
-        allow read, write: if true;
+        allow read, write: if isTenantMember(tenantId);
       }
     }
 
     // ========================================================================
-    // 4. EDUCATIONAL MULTI-TENANT COLLECTIONS
+    // 4. EDUCATIONAL & OPERATIONAL MULTI-TENANT COLLECTIONS
     // ========================================================================
     match /estudantes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /docentes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /turmas/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /disciplinas/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /classes_escolares/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /classes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /salas/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /escolas/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /provincias/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
+    }
+
+    match /cursos/{id} {
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
+    }
+
+    match /cadeiras/{id} {
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
+    }
+
+    match /inscricoes_cadeiras/{id} {
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /pautas/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /pauta_geral/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /processos_aluno/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /processos_docentes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /calendario/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /plano_aulas/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /planoAulas/{id} {
-      allow read, write: if true;
+      allow read: if canAccessPlanoAulaDoc(resource.data);
+      allow create, update: if canAccessPlanoAulaDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessPlanoAulaDoc(resource.data) && !isStudentOrParent();
     }
 
     match /atividades/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /assiduidade_logs/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /livros/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /edicoes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /faturas_estudantes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /exames_agendamentos/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /ferias/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /feriados/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /notificacoes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if canAccessTenantDoc(resource.data);
     }
 
     match /configuracoes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if isSuperAdmin();
     }
 
     match /smtp_configs/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if isSuperAdmin() || (canAccessTenantDoc(resource.data) && !isStudentOrParent());
     }
 
     match /pending_emails/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if isSuperAdmin();
     }
 
     match /importacoes_pendentes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /avaliacoes/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /avaliacoes_desempenho/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /pagamentos/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if isSuperAdmin() || (canAccessTenantDoc(request.resource.data) && !isStudentOrParent());
+      allow delete: if isSuperAdmin();
     }
 
     match /received_emails/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /relatorios_mensais/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
-    match /logs_erros/{id} {
-      allow read, write: if true;
+    match /custom_forms/{id} {
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
+    }
+
+    match /tenant_analytics/{tenantId} {
+      allow read: if isTenantMember(tenantId);
+      allow create, update: if isTenantMember(tenantId) && !isStudentOrParent();
+      allow delete: if isSuperAdmin();
     }
 
     match /idempotency_keys/{id} {
-      allow read, write: if true;
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated();
+      allow delete: if isSuperAdmin();
     }
 
     match /payment_methods/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data) && !isStudentOrParent();
+      allow delete: if canAccessTenantDoc(resource.data) && !isStudentOrParent();
     }
 
     match /global_permissions/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if isSuperAdmin() || (canAccessTenantDoc(request.resource.data) && !isStudentOrParent());
+      allow delete: if isSuperAdmin();
+    }
+
+    match /async_jobs/{id} {
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
     match /planos/{id} {
@@ -278,145 +444,192 @@ service cloud.firestore {
     }
 
     // ========================================================================
-    // 5. SUPER ADMIN & SYSTEM SENSITIVE COLLECTIONS
+    // 5. SUPER ADMIN, LOGS, CONFIG & BACKEND-ONLY LOCKED COLLECTIONS
     // ========================================================================
+    match /test/connection {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /logs_erros/{id} {
+      // Criação aberta para telemetria global (pré-login e runtime); leitura/edição restritas
+      allow create: if true;
+      allow read, update, delete: if isSuperAdmin();
+    }
+
     match /superusers/{id} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create: if isSuperAdmin() || !exists(/databases/$(database)/documents/system_config/bootstrap);
+      allow update, delete: if isSuperAdmin();
     }
 
     match /super_admin_gateways/{id} {
-      allow read, write: if true;
+      allow read, write: if isSuperAdmin();
     }
 
     match /super_admin_bank_accounts/{id} {
-      allow read, write: if true;
+      allow read, write: if isSuperAdmin();
     }
 
     match /log_admins/{id} {
-      allow read, write: if true;
+      allow read: if isSuperAdmin();
+      allow create: if isAuthenticated();
+      allow update, delete: if false;
     }
 
     match /log_auditoria/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create: if canAccessTenantDoc(request.resource.data);
+      allow update, delete: if false;
     }
 
     match /audit_logs/{id} {
-      allow read, write: if true;
-    }
-
-    match /stripe_events/{id} {
-      allow read, write: if false; // Server webhook only
-    }
-
-    match /email_queue/{id} {
-      allow read, write: if false; // Server mailer only
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create: if canAccessTenantDoc(request.resource.data);
+      allow update, delete: if false;
     }
 
     match /system_config/bootstrap {
-      allow read, write: if true;
+      allow read: if true;
+      allow create: if isSuperAdmin() || !exists(/databases/$(database)/documents/system_config/bootstrap);
+      allow update, delete: if isSuperAdmin();
     }
 
     match /system_config/ownership {
-      allow read, write: if true;
+      allow read: if true;
+      allow create: if isSuperAdmin() || !exists(/databases/$(database)/documents/system_config/ownership);
+      allow update, delete: if isSuperAdmin();
+    }
+
+    match /system_config/platform_settings {
+      allow read: if true;
+      allow write: if isSuperAdmin();
     }
 
     match /system_config/{id} {
-      allow read, write: if true;
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
     }
 
     match /ownership_transfers/{id} {
-      allow read, write: if true;
+      allow read, write: if isSuperAdmin();
     }
 
     match /translations_cache/{id} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create, update: if isAuthenticated();
+      allow delete: if isSuperAdmin();
     }
 
     // ========================================================================
-    // 5.1 FAQ & KNOWLEDGE BASE COLLECTIONS (FASE 1)
-    // All reads/writes are gated through Express backend (/api/superadmin/faq/*
-    // and /api/faq/public*) which enforces Firebase ID token verification,
-    // Superadmin RBAC, tenant isolation, and visibility filtering.
+    // 5.1 FAQ & SUPPORT PORTAL COLLECTIONS
     // ========================================================================
     match /faq_categories/{id} {
-      allow read, write: if true;
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
     }
 
     match /faq_articles/{id} {
-      allow read, write: if true;
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
     }
 
     match /faq_attachments/{id} {
-      allow read, write: if true;
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
     }
 
-    // ========================================================================
-    // 5.2 SUPPORT TEAM, DEPARTMENTS & PERMISSIONS (FASE 2)
-    // All reads/writes are gated through Express backend (/api/superadmin/assistant/*)
-    // with requireAuth, supportAuth RBAC middleware, department scope checks, and audit logs.
-    // ========================================================================
+    match /faq_sugestoes/{id} {
+      allow read, create, update: if isAuthenticated();
+      allow delete: if isSuperAdmin();
+    }
+
     match /support_departments/{id} {
-      allow read, write: if true;
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
     }
 
     match /support_agents/{id} {
-      allow read, write: if true;
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
     }
 
     match /support_permissions/{id} {
-      allow read, write: if true;
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
     }
 
-    // ========================================================================
-    // 5.3 SUPPORT TICKETS, MESSAGES, ASSIGNMENTS, RATINGS & EVENTS (FASE 3)
-    // All reads/writes are gated through Express backend (/api/superadmin/assistant/tickets*
-    // and /api/support/tickets*) enforcing auth, tenant_id isolation, internal note
-    // stripping for portal callers, and granular RBAC permissions.
-    // ========================================================================
     match /support_tickets/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
     match /support_messages/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
     match /support_assignments/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
     match /support_ratings/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
     match /support_events/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
     match /support_attachments/{id} {
-      allow read, write: if true;
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
-    // ========================================================================
-    // 5.4 AI AGENT CONFIGS (FASE 4)
-    // All reads/writes are gated through Express backend (/api/superadmin/assistant/ai-agents*)
-    // enforcing requireSupportPermission('configurar_ia'), SSRF checks, and audit logs.
-    // Secrets (GEMINI_API_KEY, N8N_WEBHOOK_SECRET) remain strictly in server env vars.
-    // ========================================================================
     match /ai_agent_configs/{id} {
-      allow read, write: if true;
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
     }
 
-    match /ai_agent_secrets/{id} {
-      allow read, write: if false; // Server-side AES-256-GCM encrypted API keys only
+    match /support_distribution_rules/{id} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
+    }
+
+    match /conversas/{id} {
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /conversa_mensagens/{id} {
+      allow read: if canAccessTenantDoc(resource.data);
+      allow create, update: if canAccessTenantDoc(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /assistentes/{id} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && request.auth.uid == id);
+      allow write: if isSuperAdmin();
+    }
+
+    match /assistente_audit_logs/{id} {
+      allow read: if isSuperAdmin();
+      allow create: if isAuthenticated();
+      allow update, delete: if false;
     }
 
     match /support_ai_webhooks/{id} {
       allow read, write: if isSuperAdmin();
-    }
-
-    match /support_ai_webhook_secrets/{id} {
-      allow read, write: if false; // Server-side HMAC hashes & encrypted secrets only
     }
 
     match /support_ai_plugins/{id} {
@@ -428,24 +641,62 @@ service cloud.firestore {
     }
 
     // ========================================================================
-    // 5.5 SUPPORT DISTRIBUTION RULES (FASE 5)
-    // All reads/writes are gated through Express backend (/api/superadmin/assistant/distribution/*)
-    // enforcing requireSupportPermission('gerir_funcionarios' / 'transferir') and audit logs.
+    // 5.2 SERVER-ONLY COLLECTIONS (LOCKED FROM CLIENT SDK ACCESS)
+    // Acedidas apenas via Firebase Admin SDK / Cloudflare Worker Service Account
     // ========================================================================
-    match /support_distribution_rules/{id} {
-      allow read, write: if true;
+    match /stripe_events/{id} {
+      allow read, write: if false;
     }
 
-    // Hashed per-user mobile access tokens (raw tokens are never stored; only SHA-256 token_hash)
+    match /email_queue/{id} {
+      allow read, write: if false;
+    }
+
+    match /ai_agent_secrets/{id} {
+      allow read, write: if false;
+    }
+
+    match /support_ai_webhook_secrets/{id} {
+      allow read, write: if false;
+    }
+
     match /user_access_tokens/{id} {
-      allow read, write: if true;
+      allow read, write: if false;
+    }
+
+    match /async_jobs_dlq/{id} {
+      allow read, write: if false;
+    }
+
+    match /server_sessions/{id} {
+      allow read, write: if false;
+    }
+
+    match /tenant_quotas/{id} {
+      allow read, write: if false;
+    }
+
+    match /password_reset_otps/{id} {
+      allow read, write: if false;
+    }
+
+    match /auth_lockouts/{id} {
+      allow read, write: if false;
+    }
+
+    match /rate_limit_buckets/{id} {
+      allow read, write: if false;
+    }
+
+    match /user_revocations/{id} {
+      allow read, write: if false;
     }
 
     // ========================================================================
-    // 6. DEFAULT RULE
+    // 6. DEFAULT DENY
     // ========================================================================
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
   }
 }

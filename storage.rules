@@ -8,25 +8,29 @@ service firebase.storage {
 
     function isSuperAdmin() {
       return isAuthenticated() && (
-        request.auth.token.email == 'neltonbenedito1@gmail.com' ||
-        request.auth.token.role == 'super_admin'
+        request.auth.token.get('role', '') == 'super_admin' ||
+        request.auth.token.get('super_admin', false) == true ||
+        request.auth.token.get('email', '') == 'neltonbenedito1@gmail.com'
       );
     }
 
     function getUserTenant() {
-      return request.auth.token.tenant_id;
+      return request.auth.token.get('tenant_id', '');
     }
 
     function isTenantMember(tenantId) {
-      return isSuperAdmin() || (isAuthenticated() && getUserTenant() == tenantId);
+      return isSuperAdmin() || (
+        isAuthenticated() &&
+        getUserTenant() == tenantId
+      );
     }
 
-    // Default deny
+    // Negar tudo por omissão
     match /{allPaths=**} {
       allow read, write: if false;
     }
 
-    // User profile pictures / avatars
+    // Fotos de perfil / avatars de utilizadores (máx. 5 MB)
     match /users/{userId}/{allPaths=**} {
       allow read: if isAuthenticated();
       allow write: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin())
@@ -34,10 +38,21 @@ service firebase.storage {
         && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
     }
 
-    // Tenant scoped documents, logos, school books, PDFs and digital materials
-    match /tenants/{tenantId}/{allPaths=**} {
+    // Anexos de suporte, FAQ e planos de aula isolados por tenant (máx. 10 MB)
+    match /tenants/{tenantId}/anexos/{allPaths=**} {
       allow read: if isTenantMember(tenantId);
       allow write: if isTenantMember(tenantId)
+        && request.resource.size < 10 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType == 'application/pdf'
+        );
+    }
+
+    // Restantes documentos do tenant (livros, logos, PDFs e materiais até 50 MB)
+    match /tenants/{tenantId}/{folder}/{allPaths=**} {
+      allow read: if folder != 'anexos' && isTenantMember(tenantId);
+      allow write: if folder != 'anexos' && isTenantMember(tenantId)
         && request.resource.size < 50 * 1024 * 1024
         && (
           request.resource.contentType.matches('image/(jpeg|png|webp|gif)') ||

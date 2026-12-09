@@ -20,6 +20,7 @@ export interface Env {
   GEMINI_API_KEY?: string;
   QR_SIGNING_SECRET?: string;
   MOBILE_SYNC_API_URL?: string;
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -108,27 +109,185 @@ async function sha256HexWeb(input: string): Promise<string> {
   return Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function fsGetDoc(collection: string, docId: string): Promise<Record<string, any> | null> {
-  const res = await fetch(`${FIRESTORE_REST_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`);
+interface ParsedFirebaseServiceAccount {
+  project_id?: string;
+  client_email: string;
+  private_key: string;
+}
+
+const workerGoogleAccessTokenCache = new Map<string, { token: string; expiresAtMs: number }>();
+
+function base64UrlEncodeBytes(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlEncodeJson(obj: Record<string, any>): string {
+  return base64UrlEncodeBytes(new TextEncoder().encode(JSON.stringify(obj)));
+}
+
+function pemPkcs8ToArrayBuffer(pem: string): ArrayBuffer {
+  const normalized = String(pem || '')
+    .replace(/\\n/g, '\n')
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  if (!normalized) {
+    throw new Error('Chave privada PKCS#8 ausente ou malformada.');
+  }
+  const binary = atob(normalized);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function parseFirebaseServiceAccount(raw?: string): ParsedFirebaseServiceAccount | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    const clientEmail = String(parsed?.client_email || '').trim();
+    const privateKey = String(parsed?.private_key || '').replace(/\\n/g, '\n').trim();
+    if (!clientEmail || !privateKey || !privateKey.includes('PRIVATE KEY')) {
+      return null;
+    }
+    return {
+      project_id: parsed?.project_id ? String(parsed.project_id) : undefined,
+      client_email: clientEmail,
+      private_key: privateKey,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function signServiceAccountJwtRS256(
+  sa: ParsedFirebaseServiceAccount,
+  payload: Record<string, any>
+): Promise<string> {
+  const keyData = pemPkcs8ToArrayBuffer(sa.private_key);
+  const cryptoKey = await crypto.subtle.importKey(
+    'pkcs8',
+    keyData,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const headerSegment = base64UrlEncodeJson({ alg: 'RS256', typ: 'JWT' });
+  const payloadSegment = base64UrlEncodeJson(payload);
+  const signingInput = `${headerSegment}.${payloadSegment}`;
+  const signature = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    cryptoKey,
+    new TextEncoder().encode(signingInput)
+  );
+  return `${signingInput}.${base64UrlEncodeBytes(new Uint8Array(signature))}`;
+}
+
+async function mintFirebaseCustomToken(
+  sa: ParsedFirebaseServiceAccount,
+  uid: string,
+  claims: Record<string, any>
+): Promise<{ customToken: string; expiresIn: number }> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiresIn = 3600;
+  const customToken = await signServiceAccountJwtRS256(sa, {
+    iss: sa.client_email,
+    sub: sa.client_email,
+    aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
+    iat: nowSec,
+    exp: nowSec + expiresIn,
+    uid,
+    claims,
+  });
+  return { customToken, expiresIn };
+}
+
+async function getServiceAccountFirestoreAccessToken(env?: Env): Promise<string | null> {
+  const sa = parseFirebaseServiceAccount(env?.FIREBASE_SERVICE_ACCOUNT_JSON);
+  if (!sa) return null;
+
+  const cached = workerGoogleAccessTokenCache.get(sa.client_email);
+  if (cached && cached.expiresAtMs > Date.now() + 60_000) {
+    return cached.token;
+  }
+
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const assertion = await signServiceAccountJwtRS256(sa, {
+      iss: sa.client_email,
+      sub: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/datastore',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: nowSec,
+      exp: nowSec + 3600,
+    });
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }).toString(),
+    });
+    if (!res.ok) return null;
+    const data: any = await res.json().catch(() => null);
+    const accessToken = String(data?.access_token || '').trim();
+    if (!accessToken) return null;
+    const expiresInSec = Math.max(120, Number(data?.expires_in || 3600));
+    workerGoogleAccessTokenCache.set(sa.client_email, {
+      token: accessToken,
+      expiresAtMs: Date.now() + expiresInSec * 1000,
+    });
+    return accessToken;
+  } catch {
+    return null;
+  }
+}
+
+async function buildFirestoreHeaders(env?: Env, includeJsonContentType = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (includeJsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const accessToken = await getServiceAccountFirestoreAccessToken(env);
+  if (accessToken) {
+    headers['Authorization'] = `Bearer ${accessToken}`;
+  }
+  return headers;
+}
+
+async function fsGetDoc(collection: string, docId: string, env?: Env): Promise<Record<string, any> | null> {
+  const headers = await buildFirestoreHeaders(env, false);
+  const res = await fetch(`${FIRESTORE_REST_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`, {
+    headers,
+  });
   if (!res.ok) return null;
   const json = await res.json();
   return fromFirestoreDoc(json);
 }
 
-async function fsSetDoc(collection: string, docId: string, data: Record<string, any>): Promise<boolean> {
+async function fsSetDoc(collection: string, docId: string, data: Record<string, any>, env?: Env): Promise<boolean> {
   const fields: Record<string, any> = {};
   for (const [k, v] of Object.entries(data)) {
     if (v !== undefined) fields[k] = toFirestoreValue(v);
   }
+  const headers = await buildFirestoreHeaders(env, true);
   const res = await fetch(`${FIRESTORE_REST_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ fields }),
   });
   return res.ok;
 }
 
-async function fsPatchDoc(collection: string, docId: string, data: Record<string, any>): Promise<boolean> {
+async function fsPatchDoc(collection: string, docId: string, data: Record<string, any>, env?: Env): Promise<boolean> {
   const fields: Record<string, any> = {};
   const maskParams: string[] = [];
   for (const [k, v] of Object.entries(data)) {
@@ -138,28 +297,32 @@ async function fsPatchDoc(collection: string, docId: string, data: Record<string
     }
   }
   if (maskParams.length === 0) return true;
+  const headers = await buildFirestoreHeaders(env, true);
   const res = await fetch(
     `${FIRESTORE_REST_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}?${maskParams.join('&')}`,
     {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ fields }),
     }
   );
   return res.ok;
 }
 
-async function fsDeleteDoc(collection: string, docId: string): Promise<boolean> {
+async function fsDeleteDoc(collection: string, docId: string, env?: Env): Promise<boolean> {
+  const headers = await buildFirestoreHeaders(env, false);
   const res = await fetch(`${FIRESTORE_REST_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`, {
     method: 'DELETE',
+    headers,
   });
   return res.ok;
 }
 
-async function fsQueryWhereEq(collection: string, field: string, value: string, limitCount = 200): Promise<Array<Record<string, any>>> {
+async function fsQueryWhereEq(collection: string, field: string, value: string, limitCount = 200, env?: Env): Promise<Array<Record<string, any>>> {
+  const headers = await buildFirestoreHeaders(env, true);
   const res = await fetch(`${FIRESTORE_REST_BASE}:runQuery`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       structuredQuery: {
         from: [{ collectionId: collection }],
@@ -352,10 +515,12 @@ async function issueWorkerMobileSessionToken(params: {
   escolaId?: string | null;
   platform?: string | null;
   userDocId?: string | null;
+  env?: Env;
 }) {
+  const { env } = params;
   const nowIso = new Date().toISOString();
-  const existingByUid = await fsQueryWhereEq('user_access_tokens', 'user_id', params.userId, 20);
-  const existingByEmail = params.email ? await fsQueryWhereEq('user_access_tokens', 'user_email', params.email, 20) : [];
+  const existingByUid = await fsQueryWhereEq('user_access_tokens', 'user_id', params.userId, 20, env);
+  const existingByEmail = params.email ? await fsQueryWhereEq('user_access_tokens', 'user_email', params.email, 20, env) : [];
   const mergedExisting = new Map<string, Record<string, any>>();
   [...existingByUid, ...existingByEmail].forEach((t) => mergedExisting.set(t.id, t));
 
@@ -366,13 +531,13 @@ async function issueWorkerMobileSessionToken(params: {
         revoked: true,
         revoked_at: nowIso,
         updated_at: nowIso,
-      }).catch(() => {});
+      }, env).catch(() => {});
     }
   }
 
   let tipoInstituicao: string | null = null;
   if (params.tenantId && params.tenantId !== 'super-admin' && params.tenantId !== 'default') {
-    const tDoc = await fsGetDoc('tenants', params.tenantId);
+    const tDoc = await fsGetDoc('tenants', params.tenantId, env);
     if (tDoc) {
       tipoInstituicao = String(tDoc.tipoInstituicao || tDoc.tipo_instituicao || '') || null;
     }
@@ -409,7 +574,7 @@ async function issueWorkerMobileSessionToken(params: {
     last_used_at: null,
   };
 
-  await fsSetDoc('user_access_tokens', tokenId, fullRecord);
+  await fsSetDoc('user_access_tokens', tokenId, fullRecord, env);
 
   if (params.userDocId) {
     await fsPatchDoc('users', params.userDocId, {
@@ -418,7 +583,7 @@ async function issueWorkerMobileSessionToken(params: {
       mobile_token_active: true,
       mobile_token_created_at: nowIso,
       updated_at: nowIso,
-    }).catch(() => {});
+    }, env).catch(() => {});
   }
 
   const { token_hash: _omitted, ...publicRecord } = fullRecord;
@@ -430,7 +595,7 @@ async function issueWorkerMobileSessionToken(params: {
   };
 }
 
-async function authenticateWorkerUser(email: string, password: string): Promise<{
+async function authenticateWorkerUser(email: string, password: string, env?: Env): Promise<{
   id: string;
   userDocId?: string | null;
   email: string;
@@ -443,7 +608,7 @@ async function authenticateWorkerUser(email: string, password: string): Promise<
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail || !password) return null;
 
-  const superMatches = await fsQueryWhereEq('superusers', 'email', cleanEmail, 2);
+  const superMatches = await fsQueryWhereEq('superusers', 'email', cleanEmail, 2, env);
   if (superMatches.length > 0) {
     const sData = superMatches[0];
     let ok = false;
@@ -466,7 +631,7 @@ async function authenticateWorkerUser(email: string, password: string): Promise<
     };
   }
 
-  const userMatches = await fsQueryWhereEq('users', 'email', cleanEmail, 3);
+  const userMatches = await fsQueryWhereEq('users', 'email', cleanEmail, 3, env);
   if (userMatches.length > 0) {
     const uData = userMatches.find((u) => u.ativo !== false) || userMatches[0];
     if (uData.ativo === false) return null;
@@ -493,7 +658,7 @@ async function authenticateWorkerUser(email: string, password: string): Promise<
           mustChangePassword: false,
           requer_alteracao_senha: false,
           passwordLastChangedAt: new Date().toISOString(),
-        }).catch(() => {});
+        }, env).catch(() => {});
       }
     }
 
@@ -514,7 +679,7 @@ async function authenticateWorkerUser(email: string, password: string): Promise<
   if (!idRes.ok || !idRes.data?.localId) return null;
 
   const localId = String(idRes.data.localId);
-  const byId = await fsGetDoc('users', localId);
+  const byId = await fsGetDoc('users', localId, env);
   if (byId) {
     if (byId.ativo === false) return null;
     return {
@@ -529,7 +694,7 @@ async function authenticateWorkerUser(email: string, password: string): Promise<
     };
   }
 
-  const agentMatches = await fsQueryWhereEq('support_agents', 'email', cleanEmail, 2);
+  const agentMatches = await fsQueryWhereEq('support_agents', 'email', cleanEmail, 2, env);
   if (agentMatches.length > 0) {
     const aData = agentMatches[0];
     if (aData.estado === 'suspenso' || aData.estado === 'inactivo') return null;
@@ -555,11 +720,11 @@ async function authenticateWorkerUser(email: string, password: string): Promise<
   };
 }
 
-async function verifyWorkerMobileToken(rawToken: string) {
+async function verifyWorkerMobileToken(rawToken: string, env?: Env) {
   const trimmed = (rawToken || '').trim();
   if (!/^syse_[a-f0-9]{16}\.[a-f0-9]{32,}$/i.test(trimmed)) return null;
   const tokenId = trimmed.slice('syse_'.length, trimmed.indexOf('.'));
-  const tokenDoc = await fsGetDoc('user_access_tokens', tokenId);
+  const tokenDoc = await fsGetDoc('user_access_tokens', tokenId, env);
   if (!tokenDoc || tokenDoc.ativo === false || tokenDoc.revoked === true) return null;
   if (tokenDoc.expires_at && new Date(tokenDoc.expires_at).getTime() <= Date.now()) return null;
   const hash = await sha256HexWeb(trimmed);
@@ -568,7 +733,7 @@ async function verifyWorkerMobileToken(rawToken: string) {
   return publicRecord;
 }
 
-async function buildWorkerBootstrapPayload(tokenInfo: Record<string, any>) {
+async function buildWorkerBootstrapPayload(tokenInfo: Record<string, any>, env?: Env) {
   const tenantId = String(tokenInfo.tenant_id || 'default');
   const userId = String(tokenInfo.user_id || '');
   const userEmail = String(tokenInfo.user_email || '').toLowerCase();
@@ -592,22 +757,22 @@ async function buildWorkerBootstrapPayload(tokenInfo: Record<string, any>) {
     notifUid,
     notifTenant,
   ] = await Promise.all([
-    userId ? fsGetDoc('users', userId) : Promise.resolve(null),
-    tenantId && tenantId !== 'super-admin' && tenantId !== 'default' ? fsGetDoc('tenants', tenantId) : Promise.resolve(null),
-    fsQueryWhereEq('configuracoes', 'tenant_id', tenantId, 20),
-    fsQueryWhereEq('escolas', 'tenant_id', tenantId, 100),
-    fsQueryWhereEq('docentes', 'tenant_id', tenantId, 250),
-    fsQueryWhereEq('turmas', 'tenant_id', tenantId, 200),
-    fsQueryWhereEq('estudantes', 'tenant_id', tenantId, 350),
-    fsQueryWhereEq('classes', 'tenant_id', tenantId, 200),
-    fsQueryWhereEq('calendario', 'tenant_id', tenantId, 250),
-    fsQueryWhereEq('planoAulas', 'tenantId', tenantId, 200),
-    fsQueryWhereEq('atividades', 'tenant_id', tenantId, 150),
-    fsQueryWhereEq('pautas', 'tenant_id', tenantId, 300),
-    fsQueryWhereEq('livros', 'tenant_id', tenantId, 150),
-    fsQueryWhereEq('faturas_estudantes', 'tenant_id', tenantId, 250),
-    userId ? fsQueryWhereEq('notificacoes', 'destinatario_id', userId, 80) : Promise.resolve([]),
-    tenantId ? fsQueryWhereEq('notificacoes', 'destinatario_id', tenantId, 80) : Promise.resolve([]),
+    userId ? fsGetDoc('users', userId, env) : Promise.resolve(null),
+    tenantId && tenantId !== 'super-admin' && tenantId !== 'default' ? fsGetDoc('tenants', tenantId, env) : Promise.resolve(null),
+    fsQueryWhereEq('configuracoes', 'tenant_id', tenantId, 20, env),
+    fsQueryWhereEq('escolas', 'tenant_id', tenantId, 100, env),
+    fsQueryWhereEq('docentes', 'tenant_id', tenantId, 250, env),
+    fsQueryWhereEq('turmas', 'tenant_id', tenantId, 200, env),
+    fsQueryWhereEq('estudantes', 'tenant_id', tenantId, 350, env),
+    fsQueryWhereEq('classes', 'tenant_id', tenantId, 200, env),
+    fsQueryWhereEq('calendario', 'tenant_id', tenantId, 250, env),
+    fsQueryWhereEq('planoAulas', 'tenantId', tenantId, 200, env),
+    fsQueryWhereEq('atividades', 'tenant_id', tenantId, 150, env),
+    fsQueryWhereEq('pautas', 'tenant_id', tenantId, 300, env),
+    fsQueryWhereEq('livros', 'tenant_id', tenantId, 150, env),
+    fsQueryWhereEq('faturas_estudantes', 'tenant_id', tenantId, 250, env),
+    userId ? fsQueryWhereEq('notificacoes', 'destinatario_id', userId, 80, env) : Promise.resolve([]),
+    tenantId ? fsQueryWhereEq('notificacoes', 'destinatario_id', tenantId, 80, env) : Promise.resolve([]),
   ]);
 
   const notifMap = new Map<string, any>();
@@ -716,9 +881,10 @@ app.post('/api/errors/report', async (c) => {
         created_at: new Date().toISOString(),
       }).mapValue.fields,
     };
+    const fsHeaders = await buildFirestoreHeaders(c.env, true);
     await fetch(`${FIRESTORE_REST_BASE}/logs_erros`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: fsHeaders,
       body: JSON.stringify(payload),
     }).catch(() => {});
     return c.json({ ok: true }, 201);
@@ -811,7 +977,7 @@ app.post('/api/mobile/auth/login', async (c) => {
       return c.json({ ok: false, error: 'E-mail e palavra-passe são obrigatórios.' }, 400);
     }
 
-    const authenticatedUser = await authenticateWorkerUser(email, password);
+    const authenticatedUser = await authenticateWorkerUser(email, password, c.env);
     if (!authenticatedUser) {
       return c.json({ ok: false, error: 'Credenciais inválidas. E-mail ou palavra-passe incorretos.' }, 401);
     }
@@ -826,9 +992,10 @@ app.post('/api/mobile/auth/login', async (c) => {
       escolaId: authenticatedUser.escola_id,
       platform,
       userDocId: authenticatedUser.userDocId,
+      env: c.env,
     });
 
-    const bootstrap = await buildWorkerBootstrapPayload(issuedToken.record);
+    const bootstrap = await buildWorkerBootstrapPayload(issuedToken.record, c.env);
     return c.json({
       ok: true,
       sessionId: `wsess_${randomHexWeb(16)}`,
@@ -853,14 +1020,69 @@ app.post('/api/mobile/auth/token-login', async (c) => {
     if (!rawToken) {
       return c.json({ ok: false, error: 'Token de acesso mobile obrigatório.' }, 400);
     }
-    const tokenInfo = await verifyWorkerMobileToken(rawToken);
+    const tokenInfo = await verifyWorkerMobileToken(rawToken, c.env);
     if (!tokenInfo) {
       return c.json({ ok: false, code: 'invalid_mobile_token', error: 'Token de acesso inválido, revogado ou expirado.' }, 401);
     }
-    const bootstrap = await buildWorkerBootstrapPayload(tokenInfo);
+    const bootstrap = await buildWorkerBootstrapPayload(tokenInfo, c.env);
     return c.json({ ok: true, tokenInfo, ...bootstrap });
   } catch (err: any) {
     return c.json({ ok: false, error: err?.message || 'Erro ao autenticar com token mobile.' }, 500);
+  }
+});
+
+app.post('/api/mobile/auth/firebase-token', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const authHeader = c.req.header('Authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const rawToken = String(c.req.header('x-mobile-token') || bearer || body?.token || '').trim();
+
+    if (!rawToken) {
+      return c.json({ ok: false, code: 'missing_token', error: 'Token de acesso mobile obrigatório.' }, 400);
+    }
+
+    const sa = parseFirebaseServiceAccount(c.env?.FIREBASE_SERVICE_ACCOUNT_JSON);
+    if (!sa) {
+      return c.json({
+        ok: false,
+        code: 'firebase_not_configured',
+        error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no Cloudflare Worker.',
+      }, 501);
+    }
+
+    const tokenInfo = await verifyWorkerMobileToken(rawToken, c.env);
+    if (!tokenInfo) {
+      return c.json({
+        ok: false,
+        code: 'invalid_mobile_token',
+        error: 'Token de acesso inválido, revogado ou expirado.',
+      }, 401);
+    }
+
+    const uid = String(tokenInfo.user_id || '').trim();
+    const role = String(tokenInfo.role || 'estudante');
+    const tenantId = String(tokenInfo.tenant_id || 'default');
+    const claims: Record<string, any> = {
+      tenant_id: tenantId,
+      role,
+      tipo: role,
+      mobile: true,
+    };
+    if (tokenInfo.escola_id) {
+      claims.escola_id = String(tokenInfo.escola_id);
+    }
+
+    const { customToken, expiresIn } = await mintFirebaseCustomToken(sa, uid, claims);
+    return c.json({
+      ok: true,
+      customToken,
+      expiresIn,
+      uid,
+      claims,
+    });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Erro ao gerar custom token Firebase.' }, 500);
   }
 });
 
@@ -868,11 +1090,11 @@ app.get('/api/mobile/me/bootstrap', async (c) => {
   const authHeader = c.req.header('Authorization') || '';
   const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const rawToken = String(c.req.header('x-mobile-token') || bearer || '').trim();
-  const tokenInfo = await verifyWorkerMobileToken(rawToken);
+  const tokenInfo = await verifyWorkerMobileToken(rawToken, c.env);
   if (!tokenInfo) {
     return c.json({ ok: false, code: 'unauthorized', error: 'Token de acesso mobile inválido ou ausente.' }, 401);
   }
-  const bootstrap = await buildWorkerBootstrapPayload(tokenInfo);
+  const bootstrap = await buildWorkerBootstrapPayload(tokenInfo, c.env);
   return c.json(bootstrap);
 });
 
@@ -884,7 +1106,7 @@ app.post('/api/mobile/sync/handshake', async (c) => {
   if (!candidateToken) {
     return c.json({ error: 'Token Bearer ou x-mobile-token obrigatório para sincronização.' }, 401);
   }
-  const tokenInfo = candidateToken.startsWith('syse_') ? await verifyWorkerMobileToken(candidateToken) : null;
+  const tokenInfo = candidateToken.startsWith('syse_') ? await verifyWorkerMobileToken(candidateToken, c.env) : null;
   if (candidateToken.startsWith('syse_') && !tokenInfo) {
     return c.json({ ok: false, code: 'invalid_mobile_token', error: 'Token de acesso mobile inválido ou revogado.' }, 401);
   }
@@ -909,7 +1131,7 @@ app.get('/api/mobile/sync/delta', async (c) => {
     const authHeader = c.req.header('Authorization') || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const rawToken = String(c.req.header('x-mobile-token') || bearer || '').trim();
-    const tokenInfo = await verifyWorkerMobileToken(rawToken);
+    const tokenInfo = await verifyWorkerMobileToken(rawToken, c.env);
     if (!tokenInfo) {
       return c.json({ ok: false, code: 'unauthorized', error: 'Token de acesso mobile inválido ou ausente.' }, 401);
     }
@@ -934,10 +1156,10 @@ app.get('/api/mobile/sync/delta', async (c) => {
 
     let items: Array<Record<string, any>> = [];
     if (colName === 'tenants') {
-      const t = await fsGetDoc('tenants', tenantId);
+      const t = await fsGetDoc('tenants', tenantId, c.env);
       if (t) items = [t];
     } else {
-      items = await fsQueryWhereEq(colName, tenantField, tenantId, pageLimit);
+      items = await fsQueryWhereEq(colName, tenantField, tenantId, pageLimit, c.env);
     }
 
     if (since) {
@@ -961,14 +1183,14 @@ app.post('/api/mobile/sync/push', async (c) => {
     const authHeader = c.req.header('Authorization') || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const rawToken = String(c.req.header('x-mobile-token') || bearer || '').trim();
-    const tokenInfo = await verifyWorkerMobileToken(rawToken);
+    const tokenInfo = await verifyWorkerMobileToken(rawToken, c.env);
     if (!tokenInfo) {
       return c.json({ ok: false, code: 'unauthorized', error: 'Token de acesso mobile inválido ou ausente.' }, 401);
     }
 
     const tenantId = String(tokenInfo.tenant_id || '');
     if (tenantId && tenantId !== 'super-admin' && tenantId !== 'global') {
-      const tDoc = await fsGetDoc('tenants', tenantId);
+      const tDoc = await fsGetDoc('tenants', tenantId, c.env);
       const expRaw = tDoc?.data_renovacao || tDoc?.data_vencimento || tDoc?.data_expiracao;
       if (expRaw && new Date(expRaw).getTime() < Date.now()) {
         return c.json({ code: 'subscription_expired', error: 'Função indisponível: a subscrição da instituição expirou.' }, 403);
@@ -998,7 +1220,7 @@ app.post('/api/mobile/sync/push', async (c) => {
 
       const idemHash = (await sha256HexWeb(idempotencyKey)).slice(0, 32);
       const idemKeyId = `mobile_${tenantId}_${idemHash}`;
-      const existingIdem = await fsGetDoc('idempotency_keys', idemKeyId);
+      const existingIdem = await fsGetDoc('idempotency_keys', idemKeyId, c.env);
       if (existingIdem) {
         results.push({ idempotencyKey, docId, status: 'skipped', reason: 'Operação já processada' });
         continue;
@@ -1008,12 +1230,12 @@ app.post('/api/mobile/sync/push', async (c) => {
       const updatedField = colName === 'planoAulas' ? 'updatedAt' : 'updated_at';
 
       if (action === 'delete') {
-        const existingDoc = await fsGetDoc(colName, docId);
+        const existingDoc = await fsGetDoc(colName, docId, c.env);
         if (existingDoc && existingDoc[partitionKey] && existingDoc[partitionKey] !== tenantId && tokenInfo.role !== 'super_admin') {
           results.push({ idempotencyKey, docId, status: 'rejected', reason: 'Violação de isolamento multi-tenant' });
           continue;
         }
-        await fsDeleteDoc(colName, docId);
+        await fsDeleteDoc(colName, docId, c.env);
       } else {
         await fsPatchDoc(colName, docId, {
           ...payload,
@@ -1021,7 +1243,7 @@ app.post('/api/mobile/sync/push', async (c) => {
           [updatedField]: nowIso,
           synced_via: 'mobile_outbox_worker',
           synced_by: tokenInfo.user_id,
-        });
+        }, c.env);
       }
 
       await fsSetDoc('idempotency_keys', idemKeyId, {
@@ -1029,7 +1251,7 @@ app.post('/api/mobile/sync/push', async (c) => {
         collection: colName,
         docId,
         applied_at: nowIso,
-      });
+      }, c.env);
       results.push({ idempotencyKey, docId, status: 'applied' });
     }
 
@@ -1072,8 +1294,8 @@ app.post('/api/auth/session/create', async (c) => {
 
     const cleanEmail = String(fbUser.email || '').trim().toLowerCase();
     const uid = String(fbUser.localId || '');
-    const userDoc = (uid ? await fsGetDoc('users', uid) : null) || (cleanEmail ? (await fsQueryWhereEq('users', 'email', cleanEmail, 1))[0] : null);
-    const superMatches = cleanEmail ? await fsQueryWhereEq('superusers', 'email', cleanEmail, 1) : [];
+    const userDoc = (uid ? await fsGetDoc('users', uid, c.env) : null) || (cleanEmail ? (await fsQueryWhereEq('users', 'email', cleanEmail, 1, c.env))[0] : null);
+    const superMatches = cleanEmail ? await fsQueryWhereEq('superusers', 'email', cleanEmail, 1, c.env) : [];
     const role = superMatches.length > 0 ? 'super_admin' : String(userDoc?.tipo || userDoc?.role || 'estudante');
     const tenantId = superMatches.length > 0 ? 'super-admin' : String(userDoc?.tenant_id || userDoc?.tenantId || 'default');
     const nome = String(userDoc?.nome || fbUser.displayName || cleanEmail.split('@')[0]);
@@ -1092,6 +1314,7 @@ app.post('/api/auth/session/create', async (c) => {
         escolaId: userDoc?.escola_id || null,
         platform: platform || 'android',
         userDocId: userDoc?.id || null,
+        env: c.env,
       });
       mobileTokenPayload = {
         mobileToken: issued.token,
@@ -1209,10 +1432,10 @@ app.post('/api/auth/forgot-password/request-otp', async (c) => {
     }
 
     const [users, superusers, agents, docentes] = await Promise.all([
-      fsQueryWhereEq('users', 'email', cleanEmail, 3),
-      fsQueryWhereEq('superusers', 'email', cleanEmail, 2),
-      fsQueryWhereEq('support_agents', 'email', cleanEmail, 2),
-      fsQueryWhereEq('docentes', 'email', cleanEmail, 2),
+      fsQueryWhereEq('users', 'email', cleanEmail, 3, c.env),
+      fsQueryWhereEq('superusers', 'email', cleanEmail, 2, c.env),
+      fsQueryWhereEq('support_agents', 'email', cleanEmail, 2, c.env),
+      fsQueryWhereEq('docentes', 'email', cleanEmail, 2, c.env),
     ]);
 
     const allMatches = [...users, ...superusers, ...agents, ...docentes];
@@ -1310,9 +1533,9 @@ app.post('/api/auth/forgot-password/verify-and-reset', async (c) => {
     const passwordHash = await hashPasswordPBKDF2Web(newPassword, salt);
     const nowIso = new Date().toISOString();
     const [users, superusers, agents] = await Promise.all([
-      fsQueryWhereEq('users', 'email', verifiedEmail, 5),
-      fsQueryWhereEq('superusers', 'email', verifiedEmail, 3),
-      fsQueryWhereEq('support_agents', 'email', verifiedEmail, 3),
+      fsQueryWhereEq('users', 'email', verifiedEmail, 5, c.env),
+      fsQueryWhereEq('superusers', 'email', verifiedEmail, 3, c.env),
+      fsQueryWhereEq('support_agents', 'email', verifiedEmail, 3, c.env),
     ]);
 
     await Promise.all([
@@ -1324,20 +1547,20 @@ app.post('/api/auth/forgot-password/verify-and-reset', async (c) => {
           requer_alteracao_senha: false,
           passwordLastChangedAt: nowIso,
           updated_at: nowIso,
-        })
+        }, c.env)
       ),
       ...superusers.map((s) =>
         fsPatchDoc('superusers', s.id, {
           passwordHash,
           salt,
           updated_at: nowIso,
-        })
+        }, c.env)
       ),
       ...agents.map((a) =>
         fsPatchDoc('support_agents', a.id, {
           must_reset_password: false,
           updated_at: nowIso,
-        })
+        }, c.env)
       ),
     ]);
 
