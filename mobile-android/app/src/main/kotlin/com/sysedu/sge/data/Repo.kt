@@ -33,6 +33,7 @@ class Repo(private val ctx: Context) {
     val db = Db(ctx)
     val api = Api(store)
     val engine = SyncEngine(db, api)
+    val realtime = Realtime(ctx, api)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Incrementa sempre que os dados locais mudam – as ecrãs reagem a isto. */
@@ -40,6 +41,129 @@ class Repo(private val ctx: Context) {
 
     init {
         engine.onChanged = { bump() }
+        realtime.onSignal = { scope.launch { engine.sync() } }
+    }
+
+    // ------------------------------------------------------------ permissões por módulo (modulo_acessos + categorias globais)
+
+    data class Perm(val view: Boolean, val create: Boolean, val edit: Boolean, val delete: Boolean)
+
+    /** Incrementa quando as permissões mudam. */
+    val permVersion = MutableStateFlow(0)
+    @Volatile private var perms: Map<String, Perm>? = loadPerms()
+
+    private fun loadPerms(): Map<String, Perm>? = runCatching {
+        val o = JSONObject(db.meta("perms") ?: return null)
+        val m = HashMap<String, Perm>()
+        for (k in o.keys()) { val p = o.getJSONObject(k); m[k] = Perm(p.optBoolean("visualizar"), p.optBoolean("criar"), p.optBoolean("editar"), p.optBoolean("excluir")) }
+        m
+    }.getOrNull()
+
+    suspend fun refreshPermissions() = withContext(Dispatchers.IO) {
+        val r = api.get("/api/mobile/permissions")
+        val mods = r.json?.optJSONObject("modules")
+        if (r.ok && mods != null) {
+            db.setMeta("perms", mods.toString())
+            perms = loadPerms()
+            permVersion.value = permVersion.value + 1
+        }
+    }
+
+    /** Módulos que seguem sempre o papel (regras especiais no servidor). */
+    private val roleOnly = setOf("faturas", "notificacoes", "support_portal")
+
+    private fun permOf(m: Module): Perm? = if (m.id in roleOnly) null else perms?.get(m.id)
+
+    fun modules(): List<Module> = Modules.all.filter { m ->
+        val p = permOf(m)
+        if (p != null) p.view else role in m.viewRoles
+    }
+    fun canCreate(m: Module): Boolean = m.canCreate && m.editOnly == null && (permOf(m)?.create ?: (role in m.writeRoles))
+    fun canEdit(m: Module): Boolean = permOf(m)?.edit ?: (role in m.writeRoles)
+    fun canDelete(m: Module): Boolean = m.canDelete && (permOf(m)?.delete ?: (role in m.writeRoles))
+
+    // ------------------------------------------------------------ pautas (regras da web)
+
+    private val instTipo: String get() = db.meta("inst_tipo").orEmpty()
+
+    /** Campos de formulário/detalhe do módulo (pautas variam consoante o tipo de instituição). */
+    fun fieldsOf(m: Module): List<Field> = if (m.id == "pauta_geral") Grades.fields(Grades.tipo(instTipo)) else m.fields
+
+    /**
+     * Calcula média/situação como a web e completa o payload. @return erro para mostrar ao utilizador, ou null.
+     */
+    suspend fun preparePauta(values: JSONObject, existingId: String?): String? = withContext(Dispatchers.IO) {
+        val existing = existingId?.let { db.doc("pautas", it) }
+        if (existing != null && existing.optString("status") == "publicado") {
+            return@withContext "Pauta já publicada: a retificação (que notifica encarregados) só pode ser feita na web."
+        }
+        // mistura valores existentes com os do formulário para calcular sobre o conjunto completo
+        val merged = JSONObject(existing?.toString() ?: "{}")
+        val it = values.keys(); while (it.hasNext()) { val k = it.next(); merged.put(k, values.get(k)) }
+        val cfg = db.docs("configuracoes").firstOrNull()
+        val pass = cfg?.optDouble("pautas_nota_aprovacao", 9.5)?.takeIf { !it.isNaN() } ?: 9.5
+        val admit = cfg?.optDouble("pautas_nota_admissao", 9.5)?.takeIf { !it.isNaN() } ?: 9.5
+        val err = Grades.apply(Grades.tipo(instTipo), merged, pass, admit, existing?.optString("status"))
+        if (err != null) return@withContext err
+        for (k in listOf("media_final", "nota_media", "situacao", "status_estudante", "media_avaliacoes", "media_frequencia", "tipo_instituicao_origem",
+            "competencia_status", "status", "data_lancamento", "num_avaliacoes", "creditos_ects", "semestre", "modulo_periodo", "avaliacao_1", "avaliacao_2", "avaliacao_3")) {
+            if (merged.has(k)) values.put(k, merged.get(k))
+        }
+        if (existing == null) {
+            val st = db.doc("estudantes", values.optString("estudante_id"))
+            st?.optString("escola_id")?.takeIf { it.isNotBlank() }?.let { values.put("escola_id", it) }
+        }
+        null
+    }
+
+    // ------------------------------------------------------------ super-admin, PDF e anexos
+
+    suspend fun adminOverview(): ApiResult = withContext(Dispatchers.IO) { api.get("/api/mobile/admin/overview") }
+    suspend fun adminSetTenantStatus(tenantId: String, status: String): ApiResult = withContext(Dispatchers.IO) {
+        api.post("/api/mobile/admin/tenant-status", JSONObject().put("tenantId", tenantId).put("status", status))
+    }
+
+    /** Existe PDF (edição activa mais recente) para o livro? */
+    suspend fun hasBookPdf(livroId: String): Boolean = withContext(Dispatchers.IO) { latestEdition(livroId) != null }
+
+    private fun latestEdition(livroId: String): JSONObject? = db.docs("edicoes")
+        .filter { it.optString("livro_id") == livroId && it.optString("pdf_url").isNotBlank() && it.optBoolean("ativa", true) }
+        .maxByOrNull { it.optInt("numero_edicao", 0) }
+
+    /** Materializa o PDF do livro numa cache privada (a web guarda em Base64/data-URI ou URL https). */
+    suspend fun bookPdfFile(livroId: String): java.io.File? = withContext(Dispatchers.IO) {
+        val ed = latestEdition(livroId) ?: return@withContext null
+        val src = ed.optString("pdf_url")
+        val dir = java.io.File(ctx.cacheDir, "pdf").apply { mkdirs() }
+        val out = java.io.File(dir, "${livroId.replace(Regex("[^A-Za-z0-9_-]"), "_")}_${ed.optInt("numero_edicao", 0)}.pdf")
+        if (out.exists() && out.length() > 0) return@withContext out
+        try {
+            if (src.startsWith("https://")) {
+                java.net.URL(src).openStream().use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+            } else {
+                val b64 = if (src.startsWith("data:")) src.substringAfter(",") else src
+                out.writeBytes(android.util.Base64.decode(b64, android.util.Base64.DEFAULT))
+            }
+            out
+        } catch (e: Exception) { out.delete(); null }
+    }
+
+    /** Envia um anexo (imagem/PDF até 10 MB) para o Storage; devolve o objecto no formato SupportAttachment da web. */
+    suspend fun uploadAttachment(name: String, mime: String, bytes: ByteArray): JSONObject? = withContext(Dispatchers.IO) {
+        if (bytes.size > 10 * 1024 * 1024 || !(mime.startsWith("image/") || mime == "application/pdf")) return@withContext null
+        ensureRealtime()
+        val url = realtime.upload(tenantId, name, mime, bytes) ?: return@withContext null
+        JSONObject().put("id", UUID.randomUUID().toString()).put("nome", name).put("tipo", if (mime == "application/pdf") "pdf" else "image")
+            .put("mime_type", mime).put("tamanho_bytes", bytes.size).put("url", url)
+    }
+
+    private fun tenantKeyOf(col: String) = Modules.all.firstOrNull { it.collection == col }?.tenantKey ?: "tenant_id"
+    private fun updatedKeyOf(col: String) = if (col == "planoAulas") "updatedAt" else "updated_at"
+
+    /** Abre (se ainda não estiver) a sessão Firebase para sincronização instantânea. */
+    suspend fun ensureRealtime(): Boolean = withContext(Dispatchers.IO) {
+        if (store.token.isNullOrEmpty() || tenantId.isBlank()) return@withContext false
+        realtime.start(tenantId, Modules.collections, ::tenantKeyOf, ::updatedKeyOf)
     }
 
     private fun bump() { version.value = version.value + 1 }
@@ -99,6 +223,8 @@ class Repo(private val ctx: Context) {
         seedFromBootstrap(boot)
         bump()
         schedulePeriodic()
+        perms = null; db.setMeta("perms", "")
+        scope.launch { refreshPermissions() }
         triggerSync(full = true)
         return LoginResult.Success
     }
@@ -125,11 +251,13 @@ class Repo(private val ctx: Context) {
 
     /** Sessão expirada no servidor: pede novo login mas MANTÉM dados locais e alterações por enviar. */
     fun expireSession() {
+        realtime.stop()
         store.token = null
         engine.state.value = engine.state.value.copy(authExpired = false)
     }
 
     fun logout() {
+        realtime.stop()
         WorkManager.getInstance(ctx).cancelUniqueWork("sge-periodic")
         store.clearSession()
         db.wipe()

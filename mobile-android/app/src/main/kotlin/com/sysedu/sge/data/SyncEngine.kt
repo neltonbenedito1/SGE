@@ -29,8 +29,8 @@ private enum class Status { OK, AUTH, OFFLINE, SUBSCRIPTION, ERROR }
  *                          Só os campos alterados são enviados, o servidor faz merge (field-level).
  *  RECEBER (web → mobile): GET /api/mobile/sync/delta por coleção, com marca de água `updated_at`.
  *                          Documentos com alterações locais pendentes não são sobrescritos.
- *  EXCLUSÕES:              o servidor não devolve "tombstones"; por isso, numa sincronização
- *                          completa (full) os documentos que já não existem no servidor são removidos.
+ *  EXCLUSÕES:              tombstones do servidor (`deleted`) + reconciliação numa leitura completa
+ *                          (cobre exclusões feitas diretamente pela web). Paginação por `cursor`.
  */
 class SyncEngine(private val db: Db, private val api: Api) {
 
@@ -181,32 +181,38 @@ class SyncEngine(private val db: Db, private val api: Api) {
         val uKey = updatedKey(col)
         var wm = if (full) "" else db.meta("wm:$col").orEmpty()
         var since = if (wm.isEmpty()) "" else safeSince(wm)
+        var cursor = ""
         var changed = false
         var triedFallback = false
         var guard = 0
+        val seen = HashSet<String>()
+        val wasFull = since.isEmpty()
 
-        while (guard++ < 40) {
+        while (guard++ < 400) {
             val q = StringBuilder("/api/mobile/sync/delta?collection=").append(URLEncoder.encode(col, "UTF-8")).append("&limit=").append(pageSize)
             if (since.isNotEmpty()) q.append("&since=").append(URLEncoder.encode(since, "UTF-8"))
+            if (cursor.isNotEmpty()) q.append("&cursor=").append(URLEncoder.encode(cursor, "UTF-8"))
             val r = api.get(q.toString())
 
             if (r.networkError) return Status.OFFLINE to changed
             if (r.code == 401) return Status.AUTH to changed
+            if (r.code == 403 && r.errorCode == "forbidden_collection") return Status.OK to changed   // sem permissão neste módulo
             if (!r.ok) {
-                // Índice composto em falta (since) → tenta uma vez sem filtro.
-                if (since.isNotEmpty() && !triedFallback) {
-                    triedFallback = true; since = ""; wm = ""
+                if (since.isNotEmpty() && !triedFallback) {      // último recurso: volta a uma leitura completa
+                    triedFallback = true; since = ""; wm = ""; cursor = ""; seen.clear()
                     continue
                 }
                 return Status.ERROR to changed
             }
+            val js = r.json ?: return Status.ERROR to changed
 
-            val arr = r.json?.optJSONArray("items") ?: JSONArray()
+            val arr = js.optJSONArray("items") ?: JSONArray()
             val items = ArrayList<JSONObject>(arr.length())
             var maxUpdated = ""
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 items.add(o)
+                seen.add(o.optString("id"))
                 val u = o.optString(uKey, o.optString("updated_at", ""))
                 if (u > maxUpdated) maxUpdated = u
             }
@@ -216,22 +222,27 @@ class SyncEngine(private val db: Db, private val api: Api) {
             db.putDocs(col, items, pending)
             if (before > 0) changed = true
 
-            val n = items.size
-            val isFullFetch = since.isEmpty()
-
-            // Exclusões feitas na web: só dá para detetar com a lista completa (< pageSize).
-            if (isFullFetch && n < pageSize) {
-                val remote = items.map { it.optString("id") }.toSet()
-                for (id in db.ids(col)) {
-                    if (id !in remote && "$col/$id" !in pending) { db.deleteDoc(col, id); changed = true }
-                }
+            // Exclusões registadas pelo servidor (tombstones).
+            val del = js.optJSONArray("deleted")
+            if (del != null) for (i in 0 until del.length()) {
+                val id = del.optJSONObject(i)?.optString("id").orEmpty()
+                if (id.isNotEmpty() && "$col/$id" !in pending && db.doc(col, id) != null) { db.deleteDoc(col, id); changed = true }
             }
 
             if (maxUpdated > wm) { wm = maxUpdated; db.setMeta("wm:$col", wm) }
-            if (n < pageSize) break
-            if (isFullFetch) break                      // sem cursor no servidor: não é possível paginar
-            if (maxUpdated.isEmpty() || maxUpdated <= since) break
-            since = maxUpdated
+
+            val more = js.optBoolean("hasMore", false)
+            val next = js.optString("nextCursor", "")
+            if (more && next.isNotEmpty()) { cursor = next; continue }
+            break
+        }
+
+        // Leitura completa concluída: o que não veio do servidor foi apagado (ex.: exclusão feita na web).
+        if (wasFull || triedFallback) {
+            val pending = db.pendingKeys()
+            for (id in db.ids(col)) {
+                if (id !in seen && "$col/$id" !in pending) { db.deleteDoc(col, id); changed = true }
+            }
         }
         return Status.OK to changed
     }

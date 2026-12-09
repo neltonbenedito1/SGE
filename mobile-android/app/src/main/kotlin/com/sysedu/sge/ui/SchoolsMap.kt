@@ -13,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.sysedu.sge.data.Repo
@@ -24,12 +23,11 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 
-private data class SchoolPt(val name: String, val lat: Double, val lon: Double)
+data class SchoolPt(val name: String, val lat: Double, val lon: Double)
 
 /** Mapa OpenStreetMap com a localização das escolas (campos latitude/longitude da colecção `escolas`). */
 @Composable
 fun SchoolsMap(repo: Repo, version: Int) {
-    val ctx = LocalContext.current
     var pts by remember { mutableStateOf<List<SchoolPt>>(emptyList()) }
     LaunchedEffect(version) {
         pts = repo.docs("escolas").mapNotNull {
@@ -39,6 +37,11 @@ fun SchoolsMap(repo: Repo, version: Int) {
             else SchoolPt(it.optString("nome", "Escola"), la, lo)
         }
     }
+    SchoolsMapView(pts)
+}
+
+@Composable
+fun SchoolsMapView(pts: List<SchoolPt>) {
     val shape = RoundedCornerShape(14.dp)
     Box(Modifier.fillMaxWidth().height(320.dp).clip(shape)) {
         AndroidView(

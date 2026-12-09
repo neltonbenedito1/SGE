@@ -21,6 +21,7 @@ import { getFirestore, FieldValue, FieldPath } from "firebase-admin/firestore";
 import {
   AuthzCtx, canReadCollection, canWriteCollection, decodeCursor, encodeCursor, isScopedRole, linkedStudentIds,
   normalizeRole, sanitizePayload, scopeDocs, tenantFieldFor, updatedFieldFor,
+  computeModulePermissions,
 } from "./src/lib/mobileSync";
 
 import {
@@ -4014,6 +4015,55 @@ app.post("/api/mobile/auth/firebase-token", requireAuth, forbidAssistantRole, as
     });
   } catch (err: any) {
     return res.status(500).json({ ok: false, error: err?.message || "Erro ao emitir token Firebase." });
+  }
+});
+
+app.get("/api/mobile/permissions", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const { ctx, active } = await loadMobileAuthzAdmin(req.user as any);
+    if (!active) return res.status(401).json({ ok: false, code: "user_inactive", error: "Conta desativada." });
+    return res.json({ ok: true, role: ctx.role, modules: computeModulePermissions(ctx) });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao obter permissões." });
+  }
+});
+
+app.get("/api/mobile/admin/overview", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const { ctx, active } = await loadMobileAuthzAdmin(req.user as any);
+    if (!active) return res.status(401).json({ ok: false, code: "user_inactive", error: "Conta desativada." });
+    if (ctx.role !== "super_admin") return res.status(403).json({ ok: false, code: "forbidden", error: "Apenas super administradores." });
+    const db = getFirestoreInstance();
+    const [ts, es] = await Promise.all([db.collection("tenants").limit(500).get(), db.collection("escolas").limit(1000).get()]);
+    return res.json({
+      ok: true,
+      tenants: ts.docs.map((d) => ({ id: d.id, ...(d.data() as any) })).filter((t: any) => !t.deleted_at).map((t: any) => ({
+        id: t.id, nome: t.nome, tipoInstituicao: t.tipoInstituicao || t.tipo_instituicao || "", status: t.status || "ativo",
+        plano_id: t.plano_id || "", data_vencimento: t.data_vencimento || t.data_renovacao || "", email_admin: t.email_admin || "",
+      })),
+      escolas: es.docs.map((d) => ({ id: d.id, ...(d.data() as any) })).filter((e: any) => !e.deleted_at).map((e: any) => ({
+        id: e.id, nome: e.nome, tenant_id: e.tenant_id, latitude: e.latitude ?? null, longitude: e.longitude ?? null,
+      })),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao obter visão geral." });
+  }
+});
+
+app.post("/api/mobile/admin/tenant-status", requireAuth, forbidAssistantRole, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const { ctx, active } = await loadMobileAuthzAdmin(req.user as any);
+    if (!active) return res.status(401).json({ ok: false, code: "user_inactive", error: "Conta desativada." });
+    if (ctx.role !== "super_admin") return res.status(403).json({ ok: false, code: "forbidden", error: "Apenas super administradores." });
+    const tenantId = String(req.body?.tenantId || "").trim();
+    const status = String(req.body?.status || "").trim();
+    if (!tenantId || tenantId.includes("/") || !["ativo", "suspenso"].includes(status)) return res.status(400).json({ ok: false, error: "Parâmetros inválidos." });
+    const ref = getFirestoreInstance().collection("tenants").doc(tenantId);
+    if (!(await ref.get()).exists) return res.status(404).json({ ok: false, error: "Instituição não encontrada." });
+    await ref.set({ status, updated_at: new Date().toISOString() }, { merge: true });
+    return res.json({ ok: true, tenantId, status });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Erro ao actualizar instituição." });
   }
 });
 

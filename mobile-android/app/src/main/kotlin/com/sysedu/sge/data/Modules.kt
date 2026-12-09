@@ -303,6 +303,11 @@ object Modules {
                 Field("classe_id", "Disciplina", FT.REF, ref = "classes"),
                 Field("trimestre", "Trimestre"),
                 Field("semestre", "Semestre"),
+                Field("frequencia_1", "Frequência 1", FT.NUMBER), Field("frequencia_2", "Frequência 2", FT.NUMBER),
+                Field("trabalho_pratico", "Trabalho prático", FT.NUMBER), Field("exame_normal", "Exame normal", FT.NUMBER),
+                Field("exame_recurso", "Exame de recurso", FT.NUMBER), Field("creditos_ects", "Créditos (ECTS)", FT.NUMBER),
+                Field("modulo_periodo", "Módulo"), Field("avaliacao_teorica", "Avaliação teórica", FT.NUMBER),
+                Field("avaliacao_pratica", "Avaliação prática", FT.NUMBER), Field("projecto_integrador", "Projecto integrador", FT.NUMBER),
                 Field("avaliacao_1", "Avaliação 1", FT.NUMBER),
                 Field("avaliacao_2", "Avaliação 2", FT.NUMBER),
                 Field("avaliacao_3", "Avaliação 3", FT.NUMBER),
@@ -312,24 +317,26 @@ object Modules {
                 Field("situacao", "Situação"),
                 Field("observacao", "Observação", FT.LONG),
             ),
-            Roles.ALL, emptySet(),
-            canCreate = false, canDelete = false,
-            readOnlyNote = "As médias e a situação são calculadas pelo sistema web (regras por tipo de instituição). No telemóvel as pautas são apenas de consulta.",
+            Roles.ALL, Roles.STAFF_DOC,
+            canDelete = false,
+            readOnlyNote = "Média e situação são calculadas automaticamente com as mesmas regras da web. A publicação aos encarregados é feita na web.",
         ),
         Module(
             "assiduidade", "Controlo de Assiduidade", Icons.Filled.Fingerprint, "assiduidade_logs",
-            listOf("estudante_nome", "estudante_id"), listOf("data", "status", "tipo"),
+            listOf("nome", "estudante_nome"), listOf("data", "status", "periodo"),
             listOf(
-                Field("estudante_id", "Estudante", FT.REF, ref = "estudantes", required = true),
-                Field("turma_id", "Turma", FT.REF, ref = "turmas"),
-                Field("data", "Data", FT.DATE, required = true),
-                Field("status", "Estado", FT.SELECT, listOf("Presente", "Ausente", "Atrasado", "Justificado")),
-                Field("tipo", "Tipo de registo"),
+                Field("nome", "Nome"),
+                Field("tipo", "Tipo", FT.SELECT, listOf("estudante", "docente")),
+                Field("turma_nome", "Turma"),
+                Field("data", "Data", FT.DATE),
+                Field("periodo", "Período", FT.SELECT, listOf("manha", "tarde", "noite")),
+                Field("status", "Estado", FT.SELECT, listOf("presente", "atrasado", "falta", "justificado")),
+                Field("tipo_registro", "Origem do registo"),
                 Field("observacao", "Observação", FT.LONG),
             ),
             Roles.STAFF_DOC + "pai" + "estudante", Roles.STAFF_DOC,
-            canDelete = false,
-            readOnlyNote = "Registos de assiduidade são só de acréscimo (append-only) para preservar o histórico.",
+            canDelete = false, canCreate = false,
+            readOnlyNote = "Os registos são criados pelo leitor de QR (menu) com as regras de agenda e tolerância da web; aqui pode corrigir o estado.",
         ),
         Module(
             "processos", "Processo Individual", Icons.Filled.FolderOpen, "processos_aluno",
@@ -409,7 +416,7 @@ object Modules {
     fun byId(id: String) = all.firstOrNull { it.id == id }
 
     /** Coleções que o app sincroniza. */
-    val collections: Set<String> = all.map { it.collection }.toSet() + setOf("classes", "classes_escolares", "turmas", "docentes", "estudantes", "escolas", "cursos", "provincias", "salas")
+    val collections: Set<String> = all.map { it.collection }.toSet() + setOf("classes", "classes_escolares", "turmas", "docentes", "estudantes", "escolas", "cursos", "provincias", "salas", "configuracoes", "edicoes")
 
     fun visibleFor(role: String): List<Module> = all.filter { role in it.viewRoles }
     fun canWrite(m: Module, role: String) = role in m.writeRoles

@@ -16,6 +16,7 @@ import {
   decodeCursor,
   encodeCursor,
   isScopedRole,
+  isSuperRole,
   linkedStudentIds,
   mintFirebaseCustomToken,
   normalizeRole,
@@ -24,6 +25,7 @@ import {
   scopeDocs,
   tenantFieldFor,
   updatedFieldFor,
+  computeModulePermissions,
 } from './lib/mobileSync';
 
 export interface Env {
@@ -1293,6 +1295,66 @@ app.post('/api/mobile/auth/firebase-token', async (c) => {
     });
   } catch (err: any) {
     return c.json({ ok: false, error: err?.message || 'Erro ao emitir token Firebase.' }, 500);
+  }
+});
+
+/** Permissões efectivas por módulo para o utilizador do token (inclui modulo_acessos e categorias globais). */
+app.get('/api/mobile/permissions', async (c) => {
+  try {
+    const tokenInfo = await mobileTokenFromRequest(c);
+    if (!tokenInfo) return c.json({ ok: false, code: 'unauthorized', error: 'Token de acesso mobile inválido ou ausente.' }, 401);
+    const { ctx, active } = await loadMobileAuthz(tokenInfo);
+    if (!active) return c.json({ ok: false, code: 'user_inactive', error: 'Conta desativada.' }, 401);
+    return c.json({ ok: true, role: ctx.role, modules: computeModulePermissions(ctx) });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Erro ao obter permissões.' }, 500);
+  }
+});
+
+/** Painel super-admin: instituições e escolas georreferenciadas de toda a plataforma. */
+app.get('/api/mobile/admin/overview', async (c) => {
+  try {
+    const tokenInfo = await mobileTokenFromRequest(c);
+    if (!tokenInfo) return c.json({ ok: false, code: 'unauthorized', error: 'Token de acesso mobile inválido ou ausente.' }, 401);
+    const { ctx, active } = await loadMobileAuthz(tokenInfo);
+    if (!active) return c.json({ ok: false, code: 'user_inactive', error: 'Conta desativada.' }, 401);
+    if (!isSuperRole(ctx.role)) return c.json({ ok: false, code: 'forbidden', error: 'Apenas super administradores.' }, 403);
+    const [tenants, escolas] = await Promise.all([fsListAll('tenants', 500), fsListAll('escolas', 1000)]);
+    return c.json({
+      ok: true,
+      tenants: tenants.filter((t) => !t.deleted_at).map((t) => ({
+        id: t.id, nome: t.nome, tipoInstituicao: t.tipoInstituicao || t.tipo_instituicao || '', status: t.status || 'ativo',
+        plano_id: t.plano_id || '', data_vencimento: t.data_vencimento || t.data_renovacao || '', email_admin: t.email_admin || '',
+      })),
+      escolas: escolas.filter((e) => !e.deleted_at).map((e) => ({
+        id: e.id, nome: e.nome, tenant_id: e.tenant_id, latitude: e.latitude ?? null, longitude: e.longitude ?? null,
+      })),
+    });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Erro ao obter visão geral.' }, 500);
+  }
+});
+
+/** Painel super-admin: activar/suspender uma instituição. */
+app.post('/api/mobile/admin/tenant-status', async (c) => {
+  try {
+    const tokenInfo = await mobileTokenFromRequest(c);
+    if (!tokenInfo) return c.json({ ok: false, code: 'unauthorized', error: 'Token de acesso mobile inválido ou ausente.' }, 401);
+    const { ctx, active } = await loadMobileAuthz(tokenInfo);
+    if (!active) return c.json({ ok: false, code: 'user_inactive', error: 'Conta desativada.' }, 401);
+    if (!isSuperRole(ctx.role)) return c.json({ ok: false, code: 'forbidden', error: 'Apenas super administradores.' }, 403);
+    const body = await c.req.json().catch(() => ({}));
+    const tenantId = String(body?.tenantId || '').trim();
+    const status = String(body?.status || '').trim();
+    if (!tenantId || tenantId.includes('/') || !['ativo', 'suspenso'].includes(status)) {
+      return c.json({ ok: false, error: 'Parâmetros inválidos.' }, 400);
+    }
+    const t = await fsGetDoc('tenants', tenantId);
+    if (!t) return c.json({ ok: false, error: 'Instituição não encontrada.' }, 404);
+    await fsPatchDoc('tenants', tenantId, { status, updated_at: new Date().toISOString() });
+    return c.json({ ok: true, tenantId, status });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Erro ao actualizar instituição.' }, 500);
   }
 });
 

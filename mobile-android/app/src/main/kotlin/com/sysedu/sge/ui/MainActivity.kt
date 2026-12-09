@@ -95,9 +95,12 @@ class MainActivity : FragmentActivity() {
                 while (true) {
                     if (loggedIn && !locked) {
                         round++
-                        repo.engine.sync(full = round % 6 == 1)   // a cada ~2 min reconcilia exclusões
-                    }
-                    delay(20_000)
+                        if (round % 4 == 1) repo.refreshPermissions()
+                        val live = repo.ensureRealtime()
+                        // Com sessão Firebase ativa as mudanças chegam por evento; a ronda periódica só reconcilia.
+                        repo.engine.sync(full = if (live) round % 3 == 1 else round % 6 == 1)
+                        delay(if (live) 120_000 else 20_000)
+                    } else delay(5_000)
                 }
             }
         }

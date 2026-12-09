@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -71,6 +72,9 @@ import java.util.Date
 sealed class Dest {
     object Home : Dest()
     object Settings : Dest()
+    object Scan : Dest()
+    object Admin : Dest()
+    data class Pdf(val livroId: String) : Dest()
     data class List(val moduleId: String) : Dest()
     data class Detail(val moduleId: String, val id: String) : Dest()
     data class Form(val moduleId: String, val id: String?) : Dest()
@@ -91,7 +95,8 @@ fun MainShell(
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val sync by repo.engine.state.collectAsState()
     val role = repo.role
-    val modules = remember(role) { Modules.visibleFor(role) }
+    val pv by repo.permVersion.collectAsState()
+    val modules = remember(role, pv) { repo.modules() }
 
     BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
     BackHandler(enabled = stack.size > 1 && !drawer.isOpen) { stack = stack.dropLast(1) }
@@ -114,6 +119,9 @@ fun MainShell(
                 HorizontalDivider(color = c.border)
                 LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp)) {
                     item { DrawerRow("Dashboard", Icons.Filled.Dashboard, cur == Dest.Home) { scope.launch { drawer.close() }; root(Dest.Home) } }
+                    if (role == "super_admin") item { DrawerRow("Painel super-admin", Icons.Filled.Dashboard, cur == Dest.Admin) { scope.launch { drawer.close() }; root(Dest.Admin) } }
+                    if (role in setOf("admin", "tenant_admin", "director", "docente") && modules.any { it.id == "assiduidade" })
+                        item { DrawerRow("Leitor QR (presença)", Icons.Filled.QrCodeScanner, cur == Dest.Scan) { scope.launch { drawer.close() }; root(Dest.Scan) } }
                     items(modules, key = { it.id }) { m ->
                         DrawerRow(m.label, m.icon, (cur as? Dest.List)?.moduleId == m.id) {
                             scope.launch { drawer.close() }; root(Dest.List(m.id))
@@ -137,6 +145,9 @@ fun MainShell(
                         val t = when (cur) {
                             is Dest.Home -> "SysEdu SGE"
                             is Dest.Settings -> "Definições"
+                            is Dest.Scan -> "Leitor QR"
+                            is Dest.Admin -> "Painel super-admin"
+                            is Dest.Pdf -> "Leitor de PDF"
                             is Dest.List -> moduleOf(cur.moduleId)?.label.orEmpty()
                             is Dest.Detail -> moduleOf(cur.moduleId)?.label.orEmpty()
                             is Dest.Form -> if (cur.id == null) "Novo registo" else "Editar registo"
@@ -144,7 +155,7 @@ fun MainShell(
                         Text(t, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     },
                     navigationIcon = {
-                        if (cur is Dest.Home || cur is Dest.List || cur is Dest.Settings) {
+                        if (cur is Dest.Home || cur is Dest.List || cur is Dest.Settings || cur is Dest.Scan || cur is Dest.Admin) {
                             IconButton({ scope.launch { drawer.open() } }) { Icon(Icons.Filled.Menu, "Menu") }
                         } else {
                             IconButton({ pop() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar") }
@@ -162,7 +173,7 @@ fun MainShell(
             floatingActionButton = {
                 val l = cur as? Dest.List
                 val m = l?.let { moduleOf(it.moduleId) }
-                if (m != null && m.canCreate && Modules.canWrite(m, role)) {
+                if (m != null && repo.canCreate(m)) {
                     FloatingActionButton(onClick = { push(Dest.Form(m.id, null)) }, containerColor = c.accent, contentColor = c.onAccent) {
                         Icon(Icons.Filled.Add, "Novo")
                     }
@@ -174,11 +185,14 @@ fun MainShell(
                 val inner = PaddingValues(bottom = padding.calculateBottomPadding())
                 when (val d = cur) {
                     is Dest.Home -> HomeScreen(repo, inner, modules, lockAvailable) { root(Dest.List(it)) }
+                    is Dest.Scan -> ScannerScreen(repo, inner)
+                    is Dest.Admin -> AdminScreen(repo, inner)
+                    is Dest.Pdf -> PdfViewerScreen(repo, d.livroId, inner)
                     is Dest.Settings -> SettingsScreen(repo, inner, themeMode, onTheme, lockEnabled, onLockEnabled, lockAvailable, onLogout)
                     is Dest.List -> moduleOf(d.moduleId)?.let { m -> ModuleListScreen(repo, m, inner) { push(Dest.Detail(m.id, it)) } }
                     is Dest.Detail -> moduleOf(d.moduleId)?.let { m ->
-                        ModuleDetailScreen(repo, m, d.id, inner, Modules.canWrite(m, role),
-                            onEdit = { push(Dest.Form(m.id, d.id)) }, onDeleted = { pop() })
+                        ModuleDetailScreen(repo, m, d.id, inner, repo.canEdit(m),
+                            onEdit = { push(Dest.Form(m.id, d.id)) }, onDeleted = { pop() }, onOpenPdf = { push(Dest.Pdf(it)) })
                     }
                     is Dest.Form -> moduleOf(d.moduleId)?.let { m -> ModuleFormScreen(repo, m, d.id, inner) { pop() } }
                 }

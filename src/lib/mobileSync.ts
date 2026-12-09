@@ -354,3 +354,25 @@ export async function mintFirebaseCustomToken(
   const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(signingInput));
   return `${signingInput}.${b64url(sig)}`;
 }
+
+
+/** Módulos expostos ao app (ids iguais aos do menu da web). */
+export const MOBILE_MODULE_IDS = [
+  'provincias', 'escolas', 'salas', 'docentes', 'estudantes', 'turmas', 'disciplinas', 'classes_escolares', 'cursos', 'cadeiras',
+  'calendario', 'feriados', 'exames_agendamentos', 'plano_aulas', 'atividades', 'pauta_geral', 'assiduidade', 'processos',
+  'biblioteca', 'faturas', 'notificacoes', 'support_portal',
+];
+
+/** Permissões efectivas por módulo (papel + modulo_acessos do utilizador + global_permissions). */
+export function computeModulePermissions(ctx: AuthzCtx): Record<string, { visualizar: boolean; criar: boolean; editar: boolean; excluir: boolean }> {
+  const out: Record<string, { visualizar: boolean; criar: boolean; editar: boolean; excluir: boolean }> = {};
+  for (const id of MOBILE_MODULE_IDS) {
+    out[id] = {
+      visualizar: hasModulePermission(ctx, id, 'visualizar'),
+      criar: hasModulePermission(ctx, id, 'criar'),
+      editar: hasModulePermission(ctx, id, 'editar'),
+      excluir: hasModulePermission(ctx, id, 'excluir'),
+    };
+  }
+  return out;
+}

@@ -3,6 +3,12 @@
 package com.sysedu.sge.ui
 
 import android.app.DatePickerDialog
+import org.json.JSONArray
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.mutableStateListOf
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +63,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sysedu.sge.data.FT
+import com.sysedu.sge.data.Grades
 import com.sysedu.sge.data.Field
 import com.sysedu.sge.data.Module
 import com.sysedu.sge.data.Repo
@@ -159,7 +166,7 @@ fun ModuleListScreen(
 @Composable
 fun ModuleDetailScreen(
     repo: Repo, m: Module, id: String, padding: PaddingValues, canWrite: Boolean,
-    onEdit: () -> Unit, onDeleted: () -> Unit,
+    onEdit: () -> Unit, onDeleted: () -> Unit, onOpenPdf: (String) -> Unit = {},
 ) {
     val c = Sge.c
     val scope = rememberCoroutineScope()
@@ -193,12 +200,29 @@ fun ModuleDetailScreen(
         }
         SgeCard {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                m.fields.forEachIndexed { i, f ->
+                repo.fieldsOf(m).forEachIndexed { i, f ->
                     if (d.has(f.key) && !d.isNull(f.key)) {
                         KeyValueRow(f.label, displayValue(m, f.key, d, lookup, currency))
-                        if (i < m.fields.lastIndex) HorizontalDivider(color = c.border)
+                        if (i < repo.fieldsOf(m).lastIndex) HorizontalDivider(color = c.border)
                     }
                 }
+            }
+        }
+        if (m.id == "biblioteca") {
+            var hasPdf by remember(id) { mutableStateOf(false) }
+            LaunchedEffect(version, id) { hasPdf = repo.hasBookPdf(id) }
+            if (hasPdf) Button(onClick = { onOpenPdf(id) }, colors = sgePrimaryButtonColors(), modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Ler PDF") }
+        }
+        val atts = d.optJSONArray("anexos")
+        if (atts != null && atts.length() > 0) {
+            val uiCtx = LocalContext.current
+            SectionTitle("Anexos")
+            for (i in 0 until atts.length()) {
+                val a = atts.optJSONObject(i) ?: continue
+                OutlinedButton(onClick = {
+                    val u = a.optString("url")
+                    if (u.startsWith("https://")) runCatching { uiCtx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u))) }
+                }, modifier = Modifier.fillMaxWidth()) { Text(a.optString("nome", "Anexo"), maxLines = 1) }
             }
         }
         if (canWrite) {
@@ -206,7 +230,7 @@ fun ModuleDetailScreen(
                 Button(onClick = onEdit, colors = sgePrimaryButtonColors(), modifier = Modifier.weight(1f).height(48.dp)) {
                     Icon(Icons.Filled.Edit, null); Text("  Editar")
                 }
-                if (m.canDelete) {
+                if (repo.canDelete(m)) {
                     OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.weight(1f).height(48.dp)) {
                         Icon(Icons.Filled.Delete, null, tint = c.danger); Text("  Apagar", color = c.danger)
                     }
@@ -242,12 +266,28 @@ fun ModuleFormScreen(
     var ready by remember(m.id, id) { mutableStateOf(false) }
     var errors by remember(m.id, id) { mutableStateOf(setOf<String>()) }
     var saving by remember { mutableStateOf(false) }
+    val attachments = remember(m.id, id) { mutableStateListOf<JSONObject>() }
+    var attachMsg by remember { mutableStateOf<String?>(null) }
+    val formCtx = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            attachMsg = "A enviar anexo…"
+            val mime = formCtx.contentResolver.getType(uri).orEmpty()
+            val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "anexo"
+            val bytes = withContext(Dispatchers.IO) { runCatching { formCtx.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() }
+            val up = if (bytes != null) repo.uploadAttachment(name, mime, bytes) else null
+            if (up != null) { attachments.add(up); attachMsg = null }
+            else attachMsg = "Não foi possível enviar (apenas imagem/PDF até 10 MB e é necessária ligação com sessão em tempo real)."
+        }
+    }
 
     LaunchedEffect(m.id, id) {
         lookup = loadLookup(repo, m)
         val existing = id?.let { repo.doc(m.collection, it) }
         values.clear()
-        for (f in m.fields) {
+        attachments.clear()
+        existing?.optJSONArray("anexos")?.let { arr -> for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { attachments.add(it) } }
+        for (f in repo.fieldsOf(m)) {
             val v = existing?.opt(f.key)
             values[f.key] = when {
                 existing == null && f.key == "ativo" -> "true"
@@ -259,7 +299,8 @@ fun ModuleFormScreen(
     }
     if (!ready) return
 
-    val shown = m.fields.filter { m.editOnly == null || it.key in m.editOnly }
+    val shown = repo.fieldsOf(m).filter { (m.editOnly == null || it.key in m.editOnly) && !(m.id == "pauta_geral" && it.key in Grades.computed) }
+    var formError by remember { mutableStateOf<String?>(null) }
 
     fun save() {
         val miss = shown.filter { it.required && values[it.key].isNullOrBlank() }.map { it.key }.toSet()
@@ -278,7 +319,15 @@ fun ModuleFormScreen(
                 else -> if (v.isNotEmpty() || id != null) out.put(f.key, v)
             }
         }
-        scope.launch { repo.save(m, id, out); saving = false; onDone() }
+        if (m.id == "support_portal") out.put("anexos", JSONArray(attachments.toList()))
+        scope.launch {
+            if (m.id == "pauta_geral") {
+                if (id != null) for (f in shown) if (f.type == FT.NUMBER && values[f.key].isNullOrBlank()) out.put(f.key, JSONObject.NULL)
+                val err = repo.preparePauta(out, id)
+                if (err != null) { formError = err; saving = false; return@launch }
+            }
+            repo.save(m, id, out); saving = false; onDone()
+        }
     }
 
     Column(
@@ -288,6 +337,17 @@ fun ModuleFormScreen(
         for (f in shown) {
             FieldInput(f, values[f.key].orEmpty(), lookup, f.key in errors) { values[f.key] = it; errors = errors - f.key }
         }
+        if (m.id == "support_portal") {
+            attachments.forEachIndexed { i, a ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(a.optString("nome", "Anexo"), color = c.text, modifier = Modifier.weight(1f), maxLines = 1)
+                    TextButton(onClick = { attachments.removeAt(i) }) { Text("Remover", color = c.danger) }
+                }
+            }
+            OutlinedButton(onClick = { picker.launch("*/*") }, modifier = Modifier.fillMaxWidth()) { Text("Anexar imagem ou PDF") }
+            attachMsg?.let { Text(it, color = c.textMuted, fontSize = 12.sp) }
+        }
+        formError?.let { Text(it, color = c.danger, fontSize = 13.sp) }
         Spacer(Modifier.height(4.dp))
         Button(onClick = { save() }, enabled = !saving, colors = sgePrimaryButtonColors(), modifier = Modifier.fillMaxWidth().height(50.dp)) {
             Text(if (id == null) "Criar" else "Guardar alterações", fontWeight = FontWeight.Bold)
