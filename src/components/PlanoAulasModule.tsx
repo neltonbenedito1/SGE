@@ -31,7 +31,7 @@ import {
   getDocs, 
   doc, 
   onSnapshot 
-} from 'firebase/firestore';
+} from '../lib/db';
 import { addDoc, updateDoc, deleteDoc } from '../lib/guardedFirestore';
 import { db } from '../lib/firebase';
 import { 

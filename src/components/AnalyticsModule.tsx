@@ -11,7 +11,7 @@ import {
   Activity, BookOpenCheck, ShieldCheck, HelpCircle, FileCheck, DoorOpen, Layers, Building
 } from 'lucide-react';
 import { db } from '../lib/firebase';
-import { collection, getDocs, query, orderBy, limit, where, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
+import { collection, getDocs, query, orderBy, limit, where, QueryDocumentSnapshot, DocumentData } from '../lib/db';
 import { addDoc } from '../lib/guardedFirestore';
 import { ActividadePendente, PlanoAula } from '../types';
 import { PerformanceEvaluationModule } from './PerformanceEvaluationModule';

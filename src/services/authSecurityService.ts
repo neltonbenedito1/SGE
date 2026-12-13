@@ -8,7 +8,7 @@ import {
   where,
   getDocs,
   deleteField,
-} from 'firebase/firestore';
+} from '../lib/db';
 import {
   updatePassword,
   signInWithEmailAndPassword,

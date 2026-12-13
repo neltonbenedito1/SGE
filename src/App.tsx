@@ -23,7 +23,7 @@ import {
   updateDoc,
   query,
   where
-} from 'firebase/firestore';
+} from './lib/db';
 import { Tenant, Plano, TipoInstituicao } from './types';
 import { INSTITUTION_TYPES, getInstitutionConfig } from './config/institutionTypes';
 import { INSTITUTION_FORM_SCHEMAS } from './config/institutionFormSchemas';

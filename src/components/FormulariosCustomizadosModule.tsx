@@ -47,7 +47,7 @@ import {
   getDocs, 
   query, 
   where 
-} from 'firebase/firestore';
+} from '../lib/db';
 import { setDoc, updateDoc, deleteDoc } from '../lib/guardedFirestore';
 import { db } from '../lib/firebase';
 import {

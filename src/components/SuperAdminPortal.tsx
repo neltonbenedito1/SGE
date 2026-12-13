@@ -28,7 +28,7 @@ import {
   writeBatch,
   QueryDocumentSnapshot,
   DocumentData
-} from 'firebase/firestore';
+} from '../lib/db';
 import { db, auth, registerUserInFirebaseAuth } from '../lib/firebase';
 import { invalidateGlobalCache, invalidateTenantCache, clearTenantCaches } from '../lib/referenceCache';
 import {

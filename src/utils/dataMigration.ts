@@ -6,7 +6,7 @@
  */
 
 import { db } from '../lib/firebase';
-import { collection, getDocs, doc, writeBatch, query, where } from 'firebase/firestore';
+import { collection, getDocs, doc, writeBatch, query, where } from '../lib/db';
 
 export interface MigrationOptions {
   tenantId?: string;

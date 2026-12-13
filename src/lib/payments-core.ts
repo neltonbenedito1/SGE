@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { addDoc, collection, doc, updateDoc, getDoc, setDoc } from "firebase/firestore";
+import { addDoc, collection, doc, updateDoc, getDoc, setDoc } from "./db";
 import { db } from "./firebase"; // import from firebase.ts
 
 export type PaymentStatus = "pending" | "succeeded" | "failed" | "refunded";

@@ -5,23 +5,13 @@
 
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from "firebase/auth";
-import { 
-  initializeFirestore,
-  getFirestore,
-  memoryLocalCache,
-  setLogLevel,
-  collection, 
-  doc, 
-  getDocs, 
-  getDocFromServer,
-  writeBatch
-} from "firebase/firestore";
 import configData from "../../firebase-applet-config.json";
+import { db, collection, doc, getDocs, writeBatch } from "./db";
 import { isFirestoreQuotaExhausted, markFirestoreQuotaExhausted, isQuotaError } from "./localDb";
 
-// Silence internal Firestore SDK info/warn diagnostics (such as Watch BloomFilter fallback notices)
-// while preserving real ERROR-level diagnostics and application-level Firestore error handling.
-setLogLevel('error');
+// A base de dados é agora o Cloudflare D1 (via /api/db). Só a autenticação continua no Firebase
+// até à fase 3 da migração.
+export { db } from "./db";
 
 const firebaseConfig = {
   apiKey: configData.apiKey,
@@ -34,22 +24,6 @@ const firebaseConfig = {
 
 const existingDefaultApp = getApps().find((a) => a.name === '[DEFAULT]');
 const app = existingDefaultApp ? getApp('[DEFAULT]') : initializeApp(firebaseConfig);
-const firestoreDbId = (configData as any).firestoreDatabaseId || undefined;
-
-let resolvedDb;
-try {
-  resolvedDb = initializeFirestore(
-    app,
-    {
-      experimentalAutoDetectLongPolling: true,
-      localCache: memoryLocalCache()
-    },
-    firestoreDbId
-  );
-} catch {
-  resolvedDb = firestoreDbId ? getFirestore(app, firestoreDbId) : getFirestore(app);
-}
-export const db = resolvedDb;
 
 export const auth = getAuth(app);
 
@@ -161,30 +135,6 @@ export async function registerUserInFirebaseAuth(email: string, password?: strin
   }
 }
 
-
-// Validation check on database initialization with resilient error absorption
-async function testConnection() {
-  if (isFirestoreQuotaExhausted()) return;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error: any) {
-    if (isQuotaError(error)) {
-      markFirestoreQuotaExhausted();
-      return;
-    }
-    if (
-      error?.code === 'unavailable' ||
-      error?.message?.includes('the client is offline') ||
-      error?.message?.includes('Could not reach Cloud Firestore backend') ||
-      error?.message?.includes('offline')
-    ) {
-      console.info("[Firestore] Client initialized with offline caching and auto-fallback transport.");
-    } else {
-      console.info("[Firestore] Connection status:", error?.message || error);
-    }
-  }
-}
-testConnection();
 
 // Initial database seeding helper to provide instant high-fidelity experience
 export async function seedDatabaseIfEmpty() {

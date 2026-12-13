@@ -19,7 +19,7 @@ import {
   limit,
   getDoc,
   onSnapshot
-} from 'firebase/firestore';
+} from '../lib/db';
 import {
   addDoc,
   updateDoc,
