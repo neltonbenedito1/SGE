@@ -11,3 +11,20 @@ run_worker_first = true
 
 [vars]
 ENVIRONMENT = "production"
+
+# ---------------------------------------------------------------------------
+# Migração Firebase -> Cloudflare (D1 + R2)
+# 1) npx wrangler d1 create sge-db            -> copie o database_id devolvido
+# 2) npx wrangler r2 bucket create sge-files
+# 3) descomente os blocos abaixo e preencha o database_id
+# 4) npm run db:migrate:remote
+# ---------------------------------------------------------------------------
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "sge-db"
+# database_id = "COLE_AQUI_O_DATABASE_ID"
+# migrations_dir = "migrations"
+#
+# [[r2_buckets]]
+# binding = "FILES"
+# bucket_name = "sge-files"
