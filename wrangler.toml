@@ -28,3 +28,11 @@ ENVIRONMENT = "production"
 # [[r2_buckets]]
 # binding = "FILES"
 # bucket_name = "sge-files"
+
+# ---------------------------------------------------------------------------
+# Segredos do Worker (npx wrangler secret put <NOME>)
+#   SESSION_SIGNING_SECRET  obrigatório, >= 32 caracteres aleatórios (assina os tokens de sessão)
+#   SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD  super admin inicial, criado no 1.º pedido se ainda não existir
+#   RESEND_API_KEY + EMAIL_FROM  (opcional) envio do código de reposição de palavra-passe;
+#                                sem isto o e-mail fica na fila `async_jobs` para o servidor Node processar
+# ---------------------------------------------------------------------------

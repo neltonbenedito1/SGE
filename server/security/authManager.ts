@@ -43,11 +43,13 @@ export const SESSION_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const L1_SESSION_TTL_MS = 15 * 1000;
 const ACTIVITY_PERSIST_THROTTLE_MS = 60 * 1000;
 
-const SESSION_SECRET =
-  process.env.SESSION_SIGNING_SECRET ||
-  process.env.QR_SIGNING_SECRET ||
-  process.env.AUTH_SALT ||
-  'sysedu_cluster_stateless_session_key_v1_2026';
+const SESSION_SECRET_FROM_ENV =
+  process.env.SESSION_SIGNING_SECRET || process.env.QR_SIGNING_SECRET || process.env.AUTH_SALT || '';
+if (!SESSION_SECRET_FROM_ENV && process.env.NODE_ENV === 'production') {
+  // Com o segredo por omissão (público no repositório) qualquer pessoa poderia forjar tokens de sessão.
+  throw new Error('SESSION_SIGNING_SECRET é obrigatório em produção (mínimo 32 caracteres).');
+}
+const SESSION_SECRET = SESSION_SECRET_FROM_ENV || 'sysedu_cluster_stateless_session_key_v1_2026';
 
 // Cache L1 curta apenas para aceleração (nunca fonte exclusiva da verdade)
 interface CachedSessionEntry {
