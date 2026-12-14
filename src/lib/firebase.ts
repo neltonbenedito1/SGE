@@ -3,29 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { initializeApp, getApps, getApp } from "firebase/app";
-import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from "firebase/auth";
-import configData from "../../firebase-applet-config.json";
 import { db, collection, doc, getDocs, writeBatch } from "./db";
 import { isFirestoreQuotaExhausted, markFirestoreQuotaExhausted, isQuotaError } from "./localDb";
 
-// A base de dados é agora o Cloudflare D1 (via /api/db). Só a autenticação continua no Firebase
-// até à fase 3 da migração.
+// Base de dados: Cloudflare D1 (via /api/db). Autenticação: sessão própria (./session).
 export { db } from "./db";
-
-const firebaseConfig = {
-  apiKey: configData.apiKey,
-  authDomain: configData.authDomain,
-  projectId: configData.projectId,
-  storageBucket: configData.storageBucket,
-  messagingSenderId: configData.messagingSenderId,
-  appId: configData.appId
-};
-
-const existingDefaultApp = getApps().find((a) => a.name === '[DEFAULT]');
-const app = existingDefaultApp ? getApp('[DEFAULT]') : initializeApp(firebaseConfig);
-
-export const auth = getAuth(app);
+export { auth } from "./session";
+import { auth } from "./session";
 
 export enum OperationType {
   CREATE = 'create',
@@ -91,50 +75,12 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 }
 
 /**
- * Register user account in Firebase Authentication if not already registered.
+ * Compatibilidade: antes registava a conta no Firebase Auth. Com autenticação própria a conta existe
+ * a partir do documento em `users` (credenciais verificadas pelo servidor), por isso não há nada a registar.
  */
 export async function registerUserInFirebaseAuth(email: string, password?: string): Promise<boolean> {
-  if (!email || !email.trim() || !password || password.trim().length < 6) {
-    console.warn('[registerUserInFirebaseAuth] Falha: e-mail e palavra-passe válida são obrigatórios para cadastro.');
-    return false;
-  }
-  const emailClean = email.trim();
-  const pwdToUse = password.trim();
-  
-  try {
-    const secondaryAppName = "secondaryAuthApp";
-    let secondaryApp = getApps().find(a => a.name === secondaryAppName);
-    if (!secondaryApp) {
-      secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
-    }
-    const secondaryAuth = getAuth(secondaryApp);
-    await createUserWithEmailAndPassword(secondaryAuth, emailClean, pwdToUse);
-    await signOut(secondaryAuth);
-    console.log(`User ${emailClean} registered successfully in Firebase Authentication.`);
-    return true;
-  } catch (err: any) {
-    if (err?.code === 'auth/email-already-in-use') {
-      try {
-        await fetch('/api/auth/password/change', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            targetUid: emailClean,
-            email: emailClean,
-            newPassword: pwdToUse,
-            callerRole: 'super_admin'
-          })
-        });
-      } catch (serverErr) {
-        console.warn('[registerUserInFirebaseAuth] Server sync note:', serverErr);
-      }
-      return true;
-    }
-    console.warn(`Firebase Authentication registration note for ${emailClean}:`, err?.message || err);
-    return false;
-  }
+  return !!(email && email.trim() && password && password.trim().length >= 6);
 }
-
 
 // Initial database seeding helper to provide instant high-fidelity experience
 export async function seedDatabaseIfEmpty() {

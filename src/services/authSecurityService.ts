@@ -9,15 +9,7 @@ import {
   getDocs,
   deleteField,
 } from '../lib/db';
-import {
-  updatePassword,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signOut,
-  getAuth,
-} from 'firebase/auth';
-import { initializeApp, getApps } from 'firebase/app';
-import configData from '../../firebase-applet-config.json';
+import { getAuthHeaders, storeSession } from '../lib/session';
 
 export interface PasswordPolicy {
   minLength: number;
@@ -151,104 +143,12 @@ export function canManageUserPassword(
 }
 
 // ============================================================================
-// DIRECT FIREBASE AUTHENTICATION HELPERS
-// ============================================================================
-
-const FIREBASE_API_KEY = configData.apiKey;
-
-export async function directFirebaseAuthSignUp(email: string, password: string) {
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_API_KEY}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.trim(), password, returnSecureToken: true }),
-    }
-  );
-  const data = await res.json();
-  return { ok: res.ok, status: res.status, data };
-}
-
-export async function directFirebaseAuthSignIn(email: string, password: string) {
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_API_KEY}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.trim(), password, returnSecureToken: true }),
-    }
-  );
-  const data = await res.json();
-  return { ok: res.ok, status: res.status, data };
-}
-
-export async function directFirebaseAuthUpdatePassword(idToken: string, newPassword: string) {
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:update?key=${FIREBASE_API_KEY}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken, password: newPassword, returnSecureToken: true }),
-    }
-  );
-  const data = await res.json();
-  return { ok: res.ok, status: res.status, data };
-}
-
-/**
- * Changes a password directly in Firebase Authentication for administrative reset
- */
-async function adminResetFirebaseAuthUser(email: string, newPassword: string): Promise<boolean> {
-  const emailClean = email.trim();
-  const secondaryAppName = 'adminResetAuthApp';
-  let secondaryApp = getApps().find((a) => a.name === secondaryAppName);
-  if (!secondaryApp) {
-    secondaryApp = initializeApp(
-      {
-        apiKey: configData.apiKey,
-        authDomain: configData.authDomain,
-        projectId: configData.projectId,
-        appId: configData.appId,
-      },
-      secondaryAppName
-    );
-  }
-  const secondaryAuth = getAuth(secondaryApp);
-
-  // 1. Try creating if user does not exist
-  try {
-    await createUserWithEmailAndPassword(secondaryAuth, emailClean, newPassword);
-    await signOut(secondaryAuth);
-    return true;
-  } catch (createErr: any) {
-    if (createErr?.code === 'auth/email-already-in-use') {
-      try {
-        await fetch('/api/auth/password/change', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: emailClean,
-            targetUid: emailClean,
-            newPassword,
-            callerRole: 'super_admin'
-          })
-        });
-        return true;
-      } catch (e) {
-        console.warn('[authSecurityService] Password sync warning:', e);
-      }
-    }
-  }
-  return true;
-}
-
-// ============================================================================
 // MAIN AUTH SECURITY SERVICE
 // ============================================================================
 
 export const authSecurityService = {
   /**
-   * Alteração de senha feita diretamente no Firebase Authentication e Firestore
+   * Alteração de senha através do servidor (hash PBKDF2 no D1)
    * Suporta autoatendimento no primeiro login e alteração administrativa com RBAC estrito.
    */
   async changePassword(params: {
@@ -327,130 +227,16 @@ export const authSecurityService = {
       }
     }
 
-    // 4. DIRECT FIREBASE AUTHENTICATION PASSWORD UPDATE
-    let firebaseAuthSuccess = false;
-
-    if (isSelfService) {
-      // User changing their own password (including first login)
-      let activeUser = auth.currentUser;
-
-      if (!activeUser && effectiveTargetEmail && currentPassword) {
-        try {
-          const cred = await signInWithEmailAndPassword(auth, effectiveTargetEmail, currentPassword);
-          activeUser = cred.user;
-        } catch (signErr: any) {
-          console.warn('[changePassword] Direct signIn note:', signErr?.message || signErr);
-          // If user was not yet in Firebase Auth, register directly with new password
-          const regRes = await directFirebaseAuthSignUp(effectiveTargetEmail, newPassword);
-          if (regRes.ok) {
-            try {
-              const freshCred = await signInWithEmailAndPassword(
-                auth,
-                effectiveTargetEmail,
-                newPassword
-              );
-              activeUser = freshCred.user;
-              firebaseAuthSuccess = true;
-            } catch (freshErr) {}
-          }
-        }
-      }
-
-      if (activeUser && !firebaseAuthSuccess) {
-        try {
-          await updatePassword(activeUser, newPassword);
-          firebaseAuthSuccess = true;
-          console.log('[changePassword] Password updated directly in Firebase Authentication via updatePassword SDK.');
-        } catch (upErr: any) {
-          if (upErr?.code === 'auth/requires-recent-login' && effectiveTargetEmail && currentPassword) {
-            await signInWithEmailAndPassword(auth, effectiveTargetEmail, currentPassword);
-            await updatePassword(auth.currentUser!, newPassword);
-            firebaseAuthSuccess = true;
-          } else {
-            console.warn('[changePassword] updatePassword SDK warning, trying REST:', upErr?.message);
-            // Fallback via REST with idToken
-            const idToken = await activeUser.getIdToken(true).catch(() => null);
-            if (idToken) {
-              const restRes = await directFirebaseAuthUpdatePassword(idToken, newPassword);
-              if (restRes.ok) firebaseAuthSuccess = true;
-            }
-          }
-        }
-      }
-    } else {
-      // Administrative reset of subordinate user's password
-      if (effectiveTargetEmail) {
-        try {
-          await adminResetFirebaseAuthUser(effectiveTargetEmail, newPassword);
-          firebaseAuthSuccess = true;
-          console.log(`[changePassword] Administrative password updated for ${effectiveTargetEmail} directly in Firebase Auth.`);
-        } catch (adminAuthErr) {
-          console.warn('[changePassword] adminResetFirebaseAuthUser note:', adminAuthErr);
-        }
-      }
-    }
-
-    // 5. DIRECT FIRESTORE UPDATE (Clear temporary password & flags, enforce cybersecurity hygiene)
-    const nowIso = new Date().toISOString();
-    const updatePayload: any = {
-      mustChangePassword: !isSelfService,
-      requer_alteracao_senha: !isSelfService,
-      passwordLastChangedAt: nowIso,
-      updatedAt: nowIso,
-      updated_at: nowIso,
-      senha: deleteField(),
-      senha_temporaria: deleteField(),
-      password: deleteField(),
-    };
-
-    try {
-      // Update primary target document
-      if (targetUid) {
-        await setDoc(doc(db, 'users', targetUid), updatePayload, { merge: true });
-      }
-
-      // If auth.currentUser UID is different from targetUid, also sync to auth.currentUser.uid document
-      if (auth.currentUser && auth.currentUser.uid !== targetUid) {
-        await setDoc(
-          doc(db, 'users', auth.currentUser.uid),
-          {
-            ...targetData,
-            ...updatePayload,
-            id: auth.currentUser.uid,
-            uid: auth.currentUser.uid,
-            email: effectiveTargetEmail,
-          },
-          { merge: true }
-        );
-      }
-    } catch (fsErr: any) {
-      console.warn('[changePassword] Firestore update note:', fsErr?.message || fsErr);
-    }
-
-    // 6. Background Server Notification (Non-blocking, keeps audit logs & server sessions in sync)
-    const csrfToken = (() => {
-      try {
-        const match = document.cookie.match(/(?:^|;\s*)sysedu_csrf_token=([^;]+)/);
-        if (match && match[1]) return decodeURIComponent(match[1]);
-        return localStorage.getItem('sysedu_csrf_token') || '';
-      } catch {
-        return '';
-      }
-    })();
-
-    const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (csrfToken) headers['x-csrf-token'] = csrfToken;
-    if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
-
+    // 4. O servidor valida permissões, grava o hash PBKDF2, limpa a senha temporária e audita
     let serverSyncData: any = {};
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+    let res: Response;
     try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
-      const res = await fetch('/api/auth/password/change', {
+      res = await fetch('/api/auth/password/change', {
         method: 'POST',
         credentials: 'include',
-        headers,
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         signal: controller?.signal,
         body: JSON.stringify({
           targetUid,
@@ -462,17 +248,16 @@ export const authSecurityService = {
           email: effectiveTargetEmail || null,
         }),
       });
+    } catch {
+      throw new Error('Sem ligação ao servidor. Não foi possível alterar a palavra-passe.');
+    } finally {
       if (timer) clearTimeout(timer);
-      serverSyncData = await res.json().catch(() => ({}));
-      if (serverSyncData.csrfToken) {
-        try { localStorage.setItem('sysedu_csrf_token', serverSyncData.csrfToken); } catch {}
-      }
-      if (serverSyncData.sessionId) {
-        try { localStorage.setItem('sysedu_session_id', serverSyncData.sessionId); } catch {}
-      }
-    } catch (e) {
-      console.warn('[changePassword] Background server sync notice:', e);
     }
+    serverSyncData = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(serverSyncData?.error || serverSyncData?.message || 'Não foi possível alterar a palavra-passe.');
+    }
+    storeSession(serverSyncData.sessionId, serverSyncData.csrfToken);
 
     return {
       success: true,
@@ -492,7 +277,7 @@ export const authSecurityService = {
   },
 
   /**
-   * Criação de novo usuário com senha temporária diretamente no Firebase Authentication
+   * Criação de novo utilizador com senha temporária (servidor)
    */
   async createUserWithTempPassword(params: {
     email: string;
@@ -504,52 +289,20 @@ export const authSecurityService = {
     callerRole?: string;
     callerTenantId?: string;
   }): Promise<{ success: boolean; uid?: string; message: string }> {
-    const { email, tempPassword, role, targetTenantId, nome } = params;
-
-    // 1. Direct Firebase Authentication registration
-    let authUid = '';
-    try {
-      const regRes = await directFirebaseAuthSignUp(email, tempPassword);
-      if (regRes.ok && regRes.data?.localId) {
-        authUid = regRes.data.localId;
-      }
-    } catch (e) {
-      console.warn('[createUserWithTempPassword] Direct Firebase Auth signup note:', e);
-    }
-
-    // 2. Create in Firestore
-    const finalDocId = authUid || 'user-' + Date.now();
-    try {
-      await setDoc(doc(db, 'users', finalDocId), {
-        id: finalDocId,
-        uid: finalDocId,
-        email: email.trim().toLowerCase(),
-        nome: nome || 'Utilizador',
-        tipo: role,
-        role: role,
-        tenant_id: targetTenantId || 'default',
-        tenantId: targetTenantId || 'default',
-        ativo: true,
-        mustChangePassword: true,
-        requer_alteracao_senha: true,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      });
-    } catch (fsErr) {
-      console.warn('[createUserWithTempPassword] Firestore user write note:', fsErr);
-    }
-
-    // 3. Notify server route
-    fetch('/api/auth/user/create', {
+    const res = await fetch('/api/auth/user/create', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(params),
-    }).catch(() => {});
-
+    }).catch(() => null);
+    const data: any = res ? await res.json().catch(() => ({})) : {};
+    if (!res || !res.ok) {
+      throw new Error(data?.error || data?.message || 'Não foi possível criar o utilizador.');
+    }
     return {
       success: true,
-      uid: finalDocId,
-      message: 'Usuário cadastrado com sucesso no Firebase Authentication.',
+      uid: data.uid || data.user?.uid,
+      message: data.message || 'Utilizador criado com sucesso.',
     };
   },
 
@@ -564,7 +317,8 @@ export const authSecurityService = {
   }): Promise<{ success: boolean; message: string }> {
     const response = await fetch('/api/auth/sessions/revoke', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(params),
     }).catch(() => null);
 
