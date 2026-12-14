@@ -198,19 +198,10 @@ export const smtpBreaker = new CircuitBreaker({
   halfOpenMaxSuccesses: 1,
 });
 
-export const firebaseAuthRestBreaker = new CircuitBreaker({
-  name: 'firebase_auth_rest',
-  failureThreshold: 5,
-  resetTimeoutMs: 30_000,
-  timeoutMs: 8_000,
-  halfOpenMaxSuccesses: 2,
-});
-
 export function getCircuitBreakersSnapshot(): Record<string, CircuitBreakerSnapshot> {
   return {
     stripe: stripeBreaker.getSnapshot(),
     gemini: geminiBreaker.getSnapshot(),
     smtp: smtpBreaker.getSnapshot(),
-    firebaseAuthRest: firebaseAuthRestBreaker.getSnapshot(),
   };
 }

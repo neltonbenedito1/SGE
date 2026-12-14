@@ -13,12 +13,8 @@
  */
 
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
-import { getAuth } from 'firebase-admin/auth';
-import { FieldValue } from 'firebase-admin/firestore';
-import { getFirebaseAdminInstance, getFirestoreInstance } from '../middleware/auth';
-import { setUserCustomClaims } from './claims';
+import { FieldValue } from '../db/store';
+import { getFirestoreInstance } from '../middleware/auth';
 import { recordAuditLog } from './audit';
 import { logSecurityEvent } from './logger';
 import { serverSessions, hashPasswordPBKDF2 } from './authManager';
@@ -34,30 +30,6 @@ export interface BootstrapStatus {
 // In-memory mutex to prevent concurrent initialization requests on this process
 let isBootstrapInProgress = false;
 
-const DATA_DIR = path.join(process.cwd(), 'server', 'data');
-const BOOTSTRAP_STATE_FILE = path.join(DATA_DIR, 'bootstrap_state.json');
-
-export function getLocalBootstrapState(): BootstrapStatus | null {
-  try {
-    if (fs.existsSync(BOOTSTRAP_STATE_FILE)) {
-      const content = fs.readFileSync(BOOTSTRAP_STATE_FILE, 'utf8');
-      return JSON.parse(content);
-    }
-  } catch (e) {}
-  return null;
-}
-
-export function saveLocalBootstrapState(status: BootstrapStatus): void {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    fs.writeFileSync(BOOTSTRAP_STATE_FILE, JSON.stringify(status, null, 2), 'utf8');
-  } catch (e) {
-    console.error('[saveLocalBootstrapState] Error writing file:', e);
-  }
-}
-
 /**
  * Remove qualquer superadministrador anterior e reativa a definição do novo superadmin via bootstrap
  */
@@ -65,12 +37,6 @@ export async function resetSuperAdminAndEnableBootstrap(): Promise<{ success: bo
   // 1. Limpar sessões ativas
   serverSessions.clear();
 
-  // 2. Definir estado central autoritativo para permitir bootstrap imediato
-  const newState: BootstrapStatus = {
-    initialized: false,
-    allowsBootstrap: true,
-  };
-  saveLocalBootstrapState(newState);
 
   // 3. Atualizar e sincronizar Firestore
   try {
@@ -124,12 +90,6 @@ export async function resetSuperAdminAndEnableBootstrap(): Promise<{ success: bo
  * Consulta o status atual de inicialização do sistema no armazenamento central e Firestore.
  */
 export async function checkBootstrapStatus(): Promise<BootstrapStatus> {
-  // 1. Verificar armazenamento central prioritário se já estiver marcado como inicializado
-  const local = getLocalBootstrapState();
-  if (local && local.initialized && !local.allowsBootstrap) {
-    return local;
-  }
-
   const db = getFirestoreInstance();
 
   try {
@@ -146,8 +106,7 @@ export async function checkBootstrapStatus(): Promise<BootstrapStatus> {
           ownerEmail: data.primarySuperadminEmail || undefined,
           initializedAt: data.initializedAt || undefined,
         };
-        saveLocalBootstrapState(res);
-        return res;
+          return res;
       }
     }
 
@@ -160,7 +119,6 @@ export async function checkBootstrapStatus(): Promise<BootstrapStatus> {
         allowsBootstrap: false,
         ownerEmail: suData.email || undefined,
       };
-      saveLocalBootstrapState(res);
       try {
         await bootstrapRef.set({
           initialized: true,
@@ -181,7 +139,6 @@ export async function checkBootstrapStatus(): Promise<BootstrapStatus> {
         allowsBootstrap: false,
         ownerEmail: uData.email || undefined,
       };
-      saveLocalBootstrapState(res);
       try {
         await bootstrapRef.set({
           initialized: true,
@@ -193,44 +150,11 @@ export async function checkBootstrapStatus(): Promise<BootstrapStatus> {
       return res;
     }
 
-    // 4. Verificar se há superadministradores registados no Firebase Authentication
-    try {
-      const admin = getFirebaseAdminInstance();
-      const auth = getAuth(admin);
-      const listUsersRes = await auth.listUsers(50);
-      for (const u of listUsersRes.users) {
-        if (
-          u.customClaims?.role === 'super_admin' ||
-          u.customClaims?.super_admin === true ||
-          u.email === 'neltonbenedito1@gmail.com'
-        ) {
-          const res: BootstrapStatus = {
-            initialized: true,
-            allowsBootstrap: false,
-            ownerEmail: u.email || undefined,
-          };
-          saveLocalBootstrapState(res);
-          try {
-            await bootstrapRef.set({
-              initialized: true,
-              allowsBootstrap: false,
-              primarySuperadminEmail: u.email || '',
-              updatedAt: FieldValue.serverTimestamp(),
-            }, { merge: true });
-          } catch {}
-          return res;
-        }
-      }
-    } catch (fbAuthErr: any) {
-      console.warn('[checkBootstrapStatus] Firebase Auth scan note:', fbAuthErr?.message);
-    }
-
-    // Nenhum superadmin encontrado no sistema nem no Firebase Authentication: permite bootstrap inicial
+    // Nenhum superadmin encontrado no sistema: permite bootstrap inicial
     const res: BootstrapStatus = {
       initialized: false,
       allowsBootstrap: true,
     };
-    saveLocalBootstrapState(res);
     return res;
   } catch (error: any) {
     logSecurityEvent('WARN', 'bootstrap_status_check_fallback', { error: error.message });
@@ -277,8 +201,6 @@ export async function executeInitialBootstrap(params: {
   isBootstrapInProgress = true;
 
   try {
-    const admin = getFirebaseAdminInstance();
-    const auth = getAuth(admin);
     const db = getFirestoreInstance();
 
     // 3. Verificação do documento central de bootstrap
@@ -294,94 +216,14 @@ export async function executeInitialBootstrap(params: {
       throw new Error('O sistema já foi inicializado. A criação de superadministrador via bootstrap está desativada permanentemente.');
     }
 
-    // 4. Criação e sincronização autoritativa da conta no Firebase Authentication
-    let uid: string | undefined = params.uid;
-
-    if (!uid) {
-      try {
-        const userRecord = await auth.createUser({
-          email,
-          password,
-          displayName: nome || 'Super Administrador',
-        });
-        uid = userRecord.uid;
-      } catch (authError: any) {
-        if (authError.code === 'auth/email-already-in-use') {
-          try {
-            const existing = await auth.getUserByEmail(email);
-            await auth.updateUser(existing.uid, {
-              password,
-              displayName: nome || 'Super Administrador',
-            });
-            uid = existing.uid;
-          } catch (innerErr: any) {
-            console.warn('[executeInitialBootstrap] Firebase Admin getUserByEmail warning:', innerErr.message);
-          }
-        }
-      }
-    }
-
-    // Se ainda não obtivemos o UID via Admin SDK, usar a API REST do Firebase Authentication (Identity Toolkit)
-    if (!uid) {
-      try {
-        const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-        if (fs.existsSync(cfgPath)) {
-          const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-          const apiKey = process.env.FIREBASE_API_KEY || cfg.apiKey;
-          if (apiKey) {
-            const signUpRes = await fetch(
-              `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${apiKey}`,
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email, password, returnSecureToken: true }),
-              }
-            );
-            const signUpData = await signUpRes.json();
-            if (signUpRes.ok && signUpData.localId) {
-              uid = signUpData.localId;
-            } else if (signUpData?.error?.message?.includes('EMAIL_EXISTS')) {
-              const signInRes = await fetch(
-                `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${apiKey}`,
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ email, password, returnSecureToken: true }),
-                }
-              );
-              const signInData = await signInRes.json();
-              if (signInRes.ok && signInData.localId) {
-                uid = signInData.localId;
-              }
-            }
-          }
-        }
-      } catch (restErr: any) {
-        console.warn('[executeInitialBootstrap] REST Auth warning:', restErr.message);
-      }
-    }
-
-    if (!uid) {
-      throw new Error('Falha ao cadastrar a conta no Firebase Authentication. Certifique-se de que o e-mail é válido e a conexão com o Firebase está ativa.');
-    }
+    // 4. Identificador próprio (nunca fornecido pelo cliente)
+    const uid = `superadmin_${crypto.randomBytes(12).toString('hex')}`;
     const nowIso = new Date().toISOString();
     const serverTs = FieldValue.serverTimestamp();
     const salt = crypto.randomBytes(16).toString('hex');
     const passwordHash = hashPasswordPBKDF2(password, salt);
 
-    // 5. Atribuição de Custom Claims exclusivas de Super Administrador via Backend
-    try {
-      await setUserCustomClaims(uid, {
-        role: 'super_admin',
-        super_admin: true,
-        tenant_id: 'super-admin',
-        must_reset_password: false,
-      });
-    } catch (claimsErr: any) {
-      console.warn('[executeInitialBootstrap] Claims warning:', claimsErr.message);
-    }
-
-    // 6. Transação atômica no Firestore para persistir utilizador, superuser e fechar permanentemente o bootstrap
+    // 5. Transação atômica no D1 para persistir utilizador, superuser e fechar permanentemente o bootstrap
     try {
       await db.runTransaction(async (transaction: any) => {
         const bDoc = await transaction.get(bootstrapRef);
@@ -444,58 +286,10 @@ export async function executeInitialBootstrap(params: {
         });
       });
     } catch (txErr: any) {
-      console.warn('[executeInitialBootstrap] Transaction note, running direct write fallback:', txErr.message);
-      // Fallback direct write to guarantee persistence
-      await db.collection('users').doc(uid).set({
-        id: uid,
-        uid,
-        email,
-        nome: nome || 'Super Administrador',
-        role: 'super_admin',
-        tipo: 'super_admin',
-        tenant_id: 'super-admin',
-        passwordHash,
-        salt,
-        ativo: true,
-        mustChangePassword: false,
-        isInitialBootstrap: true,
-        createdAt: nowIso,
-        updatedAt: serverTs,
-      });
-
-      await db.collection('superusers').doc(uid).set({
-        id: uid,
-        uid,
-        email,
-        nome: nome || 'Super Administrador',
-        role: 'super_admin',
-        isOwner: true,
-        passwordHash,
-        salt,
-        createdAt: nowIso,
-        active: true,
-      });
-
-      await bootstrapRef.set({
-        initialized: true,
-        allowsBootstrap: false,
-        initializedAt: nowIso,
-        primarySuperadminUid: uid,
-        primarySuperadminEmail: email,
-        completedByIp: params.clientIp || '',
-        updatedAt: serverTs,
-      });
+      throw new Error(txErr?.message || 'Falha ao concluir o bootstrap do superadministrador.');
     }
 
-    // Atualizar persistência central autoritativa
-    saveLocalBootstrapState({
-      initialized: true,
-      allowsBootstrap: false,
-      ownerEmail: email,
-      initializedAt: nowIso,
-    });
-
-    // 7. Registro de Auditoria Imutável
+    // 6. Registro de Auditoria Imutável
     await recordAuditLog({
       actor_id: uid,
       actor_email: email,
@@ -523,5 +317,50 @@ export async function executeInitialBootstrap(params: {
     };
   } finally {
     isBootstrapInProgress = false;
+  }
+}
+
+
+/**
+ * Cria o super administrador inicial no arranque do servidor, quando ainda não existe nenhum.
+ * Credenciais vindas do ambiente (use secrets em produção):
+ *   SUPERADMIN_EMAIL, SUPERADMIN_PASSWORD, SUPERADMIN_NAME (opcional)
+ * Idempotente: se o sistema já estiver inicializado, não faz nada (nunca repõe uma senha existente).
+ */
+export async function ensureInitialSuperAdmin(env: Record<string, string | undefined> = process.env): Promise<
+  { created: boolean; reason: 'created' | 'already_initialized' | 'not_configured' | 'invalid_config'; email?: string }
+> {
+  const email = String(env.SUPERADMIN_EMAIL || '').trim().toLowerCase();
+  const password = String(env.SUPERADMIN_PASSWORD || '');
+  if (!email || !password) {
+    logSecurityEvent('WARN', 'initial_superadmin_not_configured', {
+      message: 'SUPERADMIN_EMAIL/SUPERADMIN_PASSWORD não definidos; o bootstrap público permanece aberto até existir um superadmin.',
+    });
+    return { created: false, reason: 'not_configured' };
+  }
+
+  const status = await checkBootstrapStatus();
+  if (status.initialized && !status.allowsBootstrap) {
+    return { created: false, reason: 'already_initialized', email: status.ownerEmail };
+  }
+
+  try {
+    await executeInitialBootstrap({
+      email,
+      password,
+      confirmPassword: password,
+      nome: env.SUPERADMIN_NAME || 'Super Administrador',
+      userAgent: 'startup',
+    });
+    logSecurityEvent('SECURITY', 'initial_superadmin_created_at_startup', { email });
+    return { created: true, reason: 'created', email };
+  } catch (err: any) {
+    // Outra réplica pode ter concluído em simultâneo: tratar como já inicializado.
+    const again = await checkBootstrapStatus();
+    if (again.initialized && !again.allowsBootstrap) {
+      return { created: false, reason: 'already_initialized', email: again.ownerEmail };
+    }
+    logSecurityEvent('ERROR', 'initial_superadmin_creation_failed', { email, error: err?.message || String(err) });
+    return { created: false, reason: 'invalid_config', email };
   }
 }

@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { FieldValue } from 'firebase-admin/firestore';
-import { getFirebaseAdminInstance, getFirestoreInstance } from '../middleware/auth';
+import { FieldValue } from '../db/store';
+import { getFirestoreInstance } from '../middleware/auth';
 
 export interface AuditLogEntry {
   actor_id: string;

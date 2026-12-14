@@ -78,6 +78,25 @@ function sanitizeSpec(raw: any, tenantId: string | null | undefined): QuerySpec 
   return spec;
 }
 
+const CREDENTIAL_COLLECTIONS = new Set(['users', 'superusers']);
+const SECRET_FIELDS = ['passwordHash', 'salt', 'senha', 'password'] as const;
+
+/** Segredos de credenciais nunca saem pela API genérica (apenas o servidor de autenticação os lê). */
+function redact(collection: string, doc: Doc): Doc {
+  if (!CREDENTIAL_COLLECTIONS.has(collection)) return doc;
+  const data: Record<string, any> = { ...(doc as any) };
+  for (const f of SECRET_FIELDS) delete data[f];
+  return data as Doc;
+}
+
+/** Clientes não podem criar/alterar/apagar hashes de palavra-passe: isso só passa pelas rotas /api/auth. */
+function touchesSecrets(collection: string, existing: Record<string, any> | null, next: Record<string, any> | null): boolean {
+  if (!CREDENTIAL_COLLECTIONS.has(collection)) return false;
+  return (['passwordHash', 'salt'] as const).some(
+    (f) => JSON.stringify(existing?.[f] ?? null) !== JSON.stringify(next?.[f] ?? null),
+  );
+}
+
 export async function runQuery(db: D1Like, principal: Principal | null, raw: unknown) {
   const collection = (raw as any)?.collection;
   assertCollection(collection);
@@ -93,7 +112,7 @@ export async function runQuery(db: D1Like, principal: Principal | null, raw: unk
   for (const row of rows) {
     const doc = rowToDoc(row);
     // Defesa em profundidade: nunca devolver documentos que a política recusaria.
-    if (authorize({ principal, collection, id: doc.id, action: 'read', existing: doc, next: null })) docs.push(doc);
+    if (authorize({ principal, collection, id: doc.id, action: 'read', existing: doc, next: null })) docs.push(redact(collection, doc));
   }
   const requested = spec.limit ?? MAX_LIMIT;
   return { docs, truncated: rows.length >= Math.min(requested, MAX_LIMIT) && spec.limit === undefined };
@@ -124,7 +143,7 @@ export async function runGet(db: D1Like, principal: Principal | null, raw: any) 
   }
   const doc = rowToDoc(row);
   if (!authorize({ principal, collection, id, action: 'read', existing: doc, next: null })) throw forbidden(principal);
-  return { exists: true as const, doc };
+  return { exists: true as const, doc: redact(collection, doc) };
 }
 
 export interface Slot {
@@ -290,6 +309,9 @@ export async function runWrites(
   const maxAttempts = opts.maxAttempts ?? 5;
 
   const authorizeFn: AuthorizeFn = (a) => {
+    if (a.action !== 'delete' && touchesSecrets(a.collection, a.existing as any, a.next)) {
+      throw forbidden(principal);
+    }
     if (!authorize({ principal, collection: a.collection, id: a.id, action: a.action, existing: a.existing, next: a.next })) {
       throw forbidden(principal);
     }

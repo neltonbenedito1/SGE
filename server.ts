@@ -15,9 +15,9 @@ import cookieParser from "cookie-parser";
 import crypto from "crypto";
 import helmet from "helmet";
 import cors from "cors";
-import { initializeApp, getApps, App } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
-import { getFirestore, FieldValue } from "firebase-admin/firestore";
+import { FieldValue } from "./server/db/store";
+import { initStoreFromEnv } from "./server/db/init";
+import { createExpressDataApi } from "./server/db/expressDataApi";
 
 import {
   requireAuth,
@@ -25,12 +25,10 @@ import {
   requireRole,
   forbidAssistantRole,
   requireSameTenant,
-  getFirebaseAdminInstance,
   getFirestoreInstance,
-  verifyFirebaseTokenAndResolveUser,
+  resolveBearerUser,
   invalidateAuthResolutionCache,
 } from "./server/middleware/auth";
-import { setUserCustomClaims, migrateExistingUsersClaims } from "./server/security/claims";
 import { generateSignedStudentQrToken, validateAndConsumeQrToken } from "./server/security/qrCrypto";
 import { recordAuditLog } from "./server/security/audit";
 import { generatePdfAccessToken, verifyPdfAccessToken } from "./server/security/pdfWatermark";
@@ -57,6 +55,7 @@ import {
   checkBootstrapStatus,
   executeInitialBootstrap,
   resetSuperAdminAndEnableBootstrap,
+  ensureInitialSuperAdmin,
 } from "./server/security/bootstrapManager";
 import { executeOwnershipTransfer } from "./server/services/ownershipTransferService";
 import { registerFaqRoutes } from "./server/routes/faqRoutes";
@@ -71,7 +70,6 @@ import {
   TransferOwnershipSchema,
   PasswordChangeSchema,
   UserCreateSchema,
-  SessionCreateSchema,
   LoginSchema,
   SendEmailSchema,
   TranslateSchema,
@@ -82,7 +80,6 @@ import {
   StripeRefundSchema,
   TenantRenewalRequestSchema,
   QrAttendanceValidateSchema,
-  CustomClaimsMigrationSchema,
   QrAttendanceGenerateSchema,
   PdfAccessRequestSchema,
   SessionRevokeSchema,
@@ -153,9 +150,9 @@ import {
   buildMobileUserBootstrapPayload,
 } from "./server/services/userAccessTokenService";
 import {
-  requestFirebasePasswordReset,
-  completeFirebasePasswordReset,
-} from "./server/services/firebasePasswordReset";
+  requestPasswordReset,
+  completePasswordReset,
+} from "./server/services/passwordReset";
 
 function isMobileClientRequest(req: Request): boolean {
   const platform = String(req.headers["x-app-platform"] || req.body?.platform || "").trim().toLowerCase();
@@ -701,7 +698,7 @@ app.post("/api/auth/bootstrap/reset", async (req: Request, res: Response): Promi
       const authHeader = req.headers.authorization;
       if (authHeader && authHeader.startsWith("Bearer ")) {
         try {
-          const resolvedUser = await verifyFirebaseTokenAndResolveUser(authHeader.substring(7).trim());
+          const resolvedUser = await resolveBearerUser(authHeader.substring(7).trim());
           if (resolvedUser.role === "super_admin" || resolvedUser.role === "superadmin") {
             isSuperAdmin = true;
           }
@@ -734,44 +731,43 @@ app.post("/api/auth/bootstrap/reset", async (req: Request, res: Response): Promi
   }
 });
 
-// 6.0.4 Esqueci Palavra-Passe: Enviar e-mail real de reposição via Firebase Authentication (Backend)
+// 6.0.4 Esqueci Palavra-Passe: Enviar e-mail real de reposição (OTP local)
 app.post("/api/auth/forgot-password/request-otp", authLimiter, async (req: Request, res: Response): Promise<any> => {
   try {
     const email = req.body?.email;
     if (!email || typeof email !== "string") {
       return res.status(400).json({ error: "Por favor, introduza o seu endereço de e-mail institucional." });
     }
-    const result = await requestFirebasePasswordReset(email);
+    const result = await requestPasswordReset(email);
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error || "Erro ao solicitar reposição de palavra-passe." });
     }
     return res.json({
       success: true,
       message: result.message,
-      emailSent: Boolean(result.firebaseEmailSent),
-      firebaseEmailSent: Boolean(result.firebaseEmailSent),
+      emailSent: Boolean(result.otpEmailSent),
       otpEmailSent: Boolean(result.otpEmailSent),
-      server: result.server || "firebase_auth",
+      server: result.server || "platform_default",
       identifier: result.identifier || DEFAULT_PLATFORM_EMAIL_IDENTIFIER,
       queued: Boolean(result.jobId),
       jobId: result.jobId || null,
     });
   } catch (err: any) {
     console.error("[Request Password Reset Error]:", err);
-    return res.status(500).json({ error: err.message || "Erro ao solicitar reposição pelo Firebase." });
+    return res.status(500).json({ error: err.message || "Erro ao solicitar reposição de palavra-passe." });
   }
 });
 
-// 6.0.5 Esqueci Palavra-Passe: Validar oobCode/OTP e Redefinir Senha no Firebase Authentication e Firestore
+// 6.0.5 Esqueci Palavra-Passe: Validar OTP e redefinir a palavra-passe
 app.post("/api/auth/forgot-password/verify-and-reset", authLimiter, async (req: Request, res: Response): Promise<any> => {
   try {
     const { email, otp, oobCode, code, newPassword, confirmPassword } = req.body || {};
     const codeOrOtp = String(oobCode || code || otp || "").trim();
     if (!codeOrOtp || !newPassword) {
-      return res.status(400).json({ error: "Código/link de reposição do Firebase e nova palavra-passe são obrigatórios." });
+      return res.status(400).json({ error: "Código de reposição e nova palavra-passe são obrigatórios." });
     }
 
-    const result = await completeFirebasePasswordReset({
+    const result = await completePasswordReset({
       email: typeof email === "string" ? email : undefined,
       codeOrOtp,
       newPassword: String(newPassword),
@@ -902,96 +898,6 @@ app.post("/api/auth/login", authLimiter, async (req: Request, res: Response): Pr
   }
 });
 
-// 6.1 Create or rotate Stateless Distributed Session Cookie with verified Firebase ID Token
-app.post("/api/auth/session/create", async (req: Request, res: Response): Promise<any> => {
-  try {
-    const parseResult = SessionCreateSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      return res.status(400).json({ error: "Token de autenticação Firebase (idToken) válido é obrigatório." });
-    }
-
-    const { idToken } = parseResult.data;
-    const resolvedUser = await verifyFirebaseTokenAndResolveUser(idToken);
-
-    const userId = resolvedUser.uid;
-    const email = resolvedUser.email;
-    const role = resolvedUser.role;
-    const tenantId = resolvedUser.tenant_id;
-
-    const csrfToken = "csrf_" + crypto.randomBytes(16).toString("hex");
-    const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
-    const now = Date.now();
-
-    const { sessionId } = await createSession({
-      userId,
-      role,
-      tenantId,
-      email,
-      nome: resolvedUser.nome || undefined,
-      createdAt: now,
-      lastActivity: now,
-      must_reset_password: Boolean(resolvedUser.must_reset_password),
-    });
-
-    res.cookie("sysedu_session_id", sessionId, {
-      httpOnly: true,
-      secure: isHttps,
-      sameSite: isHttps ? "none" : "lax",
-      path: "/",
-      maxAge: 24 * 60 * 60 * 1000,
-    });
-
-    res.cookie("sysedu_csrf_token", csrfToken, {
-      httpOnly: false,
-      secure: isHttps,
-      sameSite: isHttps ? "none" : "lax",
-      path: "/",
-      maxAge: 24 * 60 * 60 * 1000,
-    });
-
-    let mobileTokenPayload: Record<string, any> = {};
-    if (isMobileClientRequest(req)) {
-      try {
-        const issued = await issueMobileSessionAccessToken({
-          userId,
-          email,
-          nome: resolvedUser.nome || undefined,
-          role,
-          tenantId,
-          platform: String(req.headers["x-app-platform"] || req.body?.platform || "android"),
-        });
-        mobileTokenPayload = {
-          mobileToken: issued.token,
-          token: issued.token,
-          tokenId: issued.tokenId,
-          tokenHint: issued.tokenHint,
-          tokenInfo: issued.record,
-        };
-      } catch (tokenErr: any) {
-        console.warn("[Session Create Mobile Auto-Token Note]:", tokenErr?.message || tokenErr);
-      }
-    }
-
-    return res.json({
-      success: true,
-      sessionId,
-      csrfToken,
-      session: {
-        userId,
-        role,
-        tenantId,
-        email,
-        must_reset_password: Boolean(resolvedUser.must_reset_password),
-        inactivityTimeoutMinutes: 30,
-      },
-      ...mobileTokenPayload,
-    });
-  } catch (error: any) {
-    console.error("Error creating verified session:", error);
-    return res.status(401).json({ error: error.message || "Falha na verificação da sessão." });
-  }
-});
-
 // 6.2 Verify Session Validity & Inactivity Timeout (Stateless / Distributed)
 app.get("/api/auth/session/verify", async (req: Request, res: Response): Promise<any> => {
   try {
@@ -1032,15 +938,6 @@ app.post("/api/auth/session/logout", optionalAuth, async (req: Request, res: Res
   res.clearCookie("sysedu_session_id", { path: "/" });
   res.clearCookie("sysedu_csrf_token", { path: "/" });
 
-  if (req.user?.uid) {
-    try {
-      const admin = getFirebaseAdminInstance();
-      await getAuth(admin).revokeRefreshTokens(req.user.uid);
-    } catch {
-      // non-fatal
-    }
-  }
-
   return res.json({ success: true, message: "Sessão encerrada com sucesso." });
 });
 
@@ -1057,18 +954,16 @@ app.post("/api/auth/password/change", authLimiter, async (req: Request, res: Res
 
     let { targetUid, newPassword, currentPassword, email: reqEmail } = parseResult.data;
 
-    const admin = getFirebaseAdminInstance();
     const db = getFirestoreInstance();
-    const auth = getAuth(admin);
 
-    // 1. Resolve Caller identity (via Bearer token or Stateless Distributed Session)
+    // 1. Resolve Caller identity (via Bearer token de sessão ou cookie/cabeçalho de sessão)
     let caller: { uid: string; email: string; role: string; tenant_id: string; must_reset_password?: boolean } | null = null;
 
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const idToken = authHeader.split('Bearer ')[1].trim();
       try {
-        caller = await verifyFirebaseTokenAndResolveUser(idToken);
+        caller = await resolveBearerUser(idToken);
       } catch (tokenErr) {
         // Fallback to session check below
       }
@@ -1219,7 +1114,7 @@ app.post("/api/auth/password/change", authLimiter, async (req: Request, res: Res
       }
     }
 
-    const userSalt = targetData?.salt || ("salt_" + targetUid);
+    const userSalt = targetData?.salt || crypto.randomBytes(16).toString("hex");
     const newHash = hashPasswordPBKDF2(newPassword, userSalt);
 
     for (const hDoc of historyDocs) {
@@ -1231,76 +1126,9 @@ app.post("/api/auth/password/change", authLimiter, async (req: Request, res: Res
       }
     }
 
-    // 6. Update or Provision in Firebase Authentication
-    let userRecord: any = null;
-    try {
-      userRecord = await auth.getUser(targetUid);
-      await auth.updateUser(userRecord.uid, { password: newPassword });
-      await auth.revokeRefreshTokens(userRecord.uid);
-    } catch (authErr: any) {
-      if (targetEmail) {
-        try {
-          userRecord = await auth.getUserByEmail(targetEmail);
-          await auth.updateUser(userRecord.uid, { password: newPassword });
-          await auth.revokeRefreshTokens(userRecord.uid);
-        } catch (err2: any) {
-          // Direct Firebase Authentication REST fallback with API Key
-          try {
-            const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-            if (fs.existsSync(cfgPath)) {
-              const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-              if (cfg.apiKey) {
-                if (currentPassword) {
-                  const sRes = await fetch(
-                    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${cfg.apiKey}`,
-                    {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ email: targetEmail, password: currentPassword, returnSecureToken: true }),
-                    }
-                  );
-                  const sData = await sRes.json();
-                  if (sData?.idToken) {
-                    await fetch(
-                      `https://identitytoolkit.googleapis.com/v1/accounts:update?key=${cfg.apiKey}`,
-                      {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ idToken: sData.idToken, password: newPassword, returnSecureToken: true }),
-                      }
-                    );
-                  }
-                } else {
-                  await fetch(
-                    `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${cfg.apiKey}`,
-                    {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ email: targetEmail, password: newPassword, returnSecureToken: true }),
-                    }
-                  );
-                }
-              }
-            }
-          } catch (restErr) {
-            console.warn('[password/change] Direct REST note:', restErr);
-          }
-        }
-      }
-    }
+    const finalAuthUid = targetUid;
 
-    const finalAuthUid = userRecord?.uid || targetUid;
-    try {
-      await setUserCustomClaims(finalAuthUid, {
-        role: targetRole,
-        tenant_id: targetTenant,
-        must_reset_password: false,
-      });
-    } catch (claimErr) {
-      // non-fatal
-    }
-
-    // 7. Update Firestore user document (delete plaintext passwords for cybersecurity hygiene)
+    // 6. Update user document (delete plaintext passwords for cybersecurity hygiene)
     try {
       if (targetDocRef) {
         const now = FieldValue.serverTimestamp();
@@ -1437,7 +1265,7 @@ app.post("/api/auth/password/change", authLimiter, async (req: Request, res: Res
   }
 });
 
-// 7.2 Create User with Temporary Password & Enforced must_reset_password Claim
+// 7.2 Create User with Temporary Password & Enforced mustChangePassword
 app.post("/api/auth/user/create", authLimiter, requireAuth, requireRole(["super_admin", "tenant_admin", "admin"]), async (req: Request, res: Response): Promise<any> => {
   try {
     const parseResult = UserCreateSchema.safeParse(req.body);
@@ -1447,7 +1275,7 @@ app.post("/api/auth/user/create", authLimiter, requireAuth, requireRole(["super_
 
     const { email, tempPassword, role, targetTenantId, nome } = parseResult.data;
     const caller = req.user!;
-    const isSuperAdmin = caller.role === "super_admin" || caller.email === "neltonbenedito1@gmail.com";
+    const isSuperAdmin = caller.role === "super_admin" || caller.role === "superadmin";
 
     // Tenant admin isolation check
     if (!isSuperAdmin) {
@@ -1459,44 +1287,37 @@ app.post("/api/auth/user/create", authLimiter, requireAuth, requireRole(["super_
       }
     }
 
-    const admin = getFirebaseAdminInstance();
-    const auth = getAuth(admin);
     const db = getFirestoreInstance();
+    const cleanEmail = String(email).trim().toLowerCase();
 
-    // 1. Create in Firebase Auth
-    let userRecord;
-    try {
-      userRecord = await auth.createUser({
-        email,
-        password: tempPassword,
-        displayName: nome,
-      });
-    } catch (authErr: any) {
-      if (authErr.code === "auth/email-already-in-use") {
-        return res.status(409).json({ error: "Este endereço de e-mail já está em uso no sistema." });
-      }
-      throw authErr;
+    // 1. Unicidade de e-mail (users + superusers)
+    const [dupUsers, dupSupers] = await Promise.all([
+      db.collection("users").where("email", "==", cleanEmail).limit(1).get(),
+      db.collection("superusers").where("email", "==", cleanEmail).limit(1).get(),
+    ]);
+    if (!dupUsers.empty || !dupSupers.empty) {
+      return res.status(409).json({ error: "Este endereço de e-mail já está em uso no sistema." });
     }
 
-    // 2. Set Custom Claims with must_reset_password: true
-    await setUserCustomClaims(userRecord.uid, {
-      role,
-      tenant_id: targetTenantId,
-      must_reset_password: true,
-    });
+    // 2. Credenciais próprias: hash PBKDF2-SHA512 com sal individual; troca obrigatória no primeiro acesso
+    const userRecord = { uid: "usr_" + crypto.randomBytes(12).toString("hex") };
+    const salt = crypto.randomBytes(16).toString("hex");
+    const passwordHash = hashPasswordPBKDF2(tempPassword, salt);
 
-    // 3. Create profile document in Firestore
+    // 3. Criar o documento de perfil (create falha se o uid já existir)
     const now = FieldValue.serverTimestamp();
     await db.collection("users").doc(userRecord.uid).set({
       id: userRecord.uid,
       uid: userRecord.uid,
-      email,
+      email: cleanEmail,
       nome,
       tipo: role,
       role,
       tenant_id: targetTenantId,
       tenantId: targetTenantId,
       ativo: true,
+      passwordHash,
+      salt,
       mustChangePassword: true,
       requer_alteracao_senha: true,
       created_by: caller.uid,
@@ -1538,9 +1359,6 @@ app.post("/api/auth/sessions/revoke", requireAuth, async (req: Request, res: Res
       return res.status(403).json({ error: "Permissão insuficiente para revogar sessões de outro usuário." });
     }
 
-    const admin = getFirebaseAdminInstance();
-    await getAuth(admin).revokeRefreshTokens(target).catch(() => {});
-
     // Revogação global distribuída entre todas as réplicas
     await revokeUserSessions(target);
 
@@ -1561,18 +1379,6 @@ app.post("/api/auth/sessions/revoke", requireAuth, async (req: Request, res: Res
   }
 });
 
-// 7.4 Migration Endpoint: Provision Custom Claims to Existing Users
-app.post("/api/security/claims/migrate", requireAuth, requireRole(["super_admin"]), async (req: Request, res: Response): Promise<any> => {
-  try {
-    const parseResult = CustomClaimsMigrationSchema.safeParse(req.body);
-    const options = parseResult.success ? parseResult.data : { dryRun: true, limit: 100 };
-    const result = await migrateExistingUsersClaims(options);
-    return res.json({ success: true, ...result });
-  } catch (error: any) {
-    return res.status(500).json({ error: error.message });
-  }
-});
-
 // 7.4.1 Transferência de Administração Principal ("Seder Administracao")
 app.post("/api/superadmin/transfer-ownership", authLimiter, async (req: Request, res: Response): Promise<any> => {
   try {
@@ -1584,7 +1390,7 @@ app.post("/api/superadmin/transfer-ownership", authLimiter, async (req: Request,
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       try {
-        const resolved = await verifyFirebaseTokenAndResolveUser(authHeader.substring(7).trim());
+        const resolved = await resolveBearerUser(authHeader.substring(7).trim());
         caller = {
           uid: resolved.uid,
           email: resolved.email,
@@ -1669,7 +1475,7 @@ app.post("/api/superadmin/create-admin", authLimiter, async (req: Request, res: 
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       try {
-        const resolved = await verifyFirebaseTokenAndResolveUser(authHeader.substring(7).trim());
+        const resolved = await resolveBearerUser(authHeader.substring(7).trim());
         caller = {
           uid: resolved.uid,
           email: resolved.email,
@@ -1702,7 +1508,7 @@ app.post("/api/superadmin/create-admin", authLimiter, async (req: Request, res: 
       });
     }
 
-    const { nome, email, password, confirmPassword, uid: clientProvidedUid } = req.body || {};
+    const { nome, email, password, confirmPassword } = req.body || {};
     if (!email || !password) {
       return res.status(400).json({ error: "E-mail e senha são obrigatórios." });
     }
@@ -1717,71 +1523,17 @@ app.post("/api/superadmin/create-admin", authLimiter, async (req: Request, res: 
       return res.status(400).json({ error: "A senha do superadministrador deve ter no mínimo 8 caracteres." });
     }
 
-    const admin = getFirebaseAdminInstance();
-    const auth = getAuth(admin);
     const db = getFirestoreInstance();
 
-    let newUid = clientProvidedUid && !String(clientProvidedUid).startsWith("superadmin_") ? clientProvidedUid : "";
-
-    if (!newUid) {
-      let userRecord: any = null;
-      try {
-        userRecord = await auth.getUserByEmail(cleanEmail);
-        newUid = userRecord?.uid;
-      } catch {
-        userRecord = null;
-      }
-
-      if (!newUid) {
-        try {
-          const createdRecord = await auth.createUser({
-            email: cleanEmail,
-            password: password,
-            displayName: nome || "Super Administrador",
-            emailVerified: true,
-          });
-          newUid = createdRecord.uid;
-        } catch (authErr: any) {
-          console.warn("[create-admin] Auth createUser warning:", authErr.message);
-          try {
-            const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
-            if (fs.existsSync(cfgPath)) {
-              const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-              if (cfg.apiKey) {
-                const signUpRes = await fetch(
-                  `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${cfg.apiKey}`,
-                  {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ email: cleanEmail, password, returnSecureToken: true }),
-                  }
-                );
-                const signUpData = await signUpRes.json();
-                if (signUpRes.ok && signUpData.localId) {
-                  newUid = signUpData.localId;
-                }
-              }
-            }
-          } catch (restErr: any) {
-            console.warn("[create-admin] REST Auth fallback note:", restErr.message);
-          }
-        }
-      }
+    // O uid nunca vem do cliente: reutiliza o registo existente do e-mail ou gera um novo.
+    let newUid = "";
+    for (const col of ["superusers", "users"] as const) {
+      if (newUid) break;
+      const found = await db.collection(col).where("email", "==", cleanEmail).limit(1).get();
+      if (!found.empty) newUid = found.docs[0].id;
     }
-
     if (!newUid) {
-      newUid = clientProvidedUid || `superadmin_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
-    }
-
-    // Definir custom claims
-    try {
-      await setUserCustomClaims(newUid, {
-        role: "super_admin",
-        super_admin: true,
-        tenant_id: "super-admin",
-      });
-    } catch (claimsErr: any) {
-      console.warn("[create-admin] Custom claims error:", claimsErr.message);
+      newUid = `superadmin_${Date.now()}_${crypto.randomBytes(6).toString("hex")}`;
     }
 
     const salt = crypto.randomBytes(32).toString("hex");
@@ -1886,7 +1638,7 @@ app.post("/api/superadmin/create-admin", authLimiter, async (req: Request, res: 
 
     return res.status(201).json({
       success: true,
-      message: `Superadministrador ${cleanEmail} cadastrado e autenticado com sucesso no Firebase!`,
+      message: `Superadministrador ${cleanEmail} cadastrado e autenticado com sucesso!`,
       sessionId,
       csrfToken,
       user: {
@@ -1909,7 +1661,7 @@ app.get("/api/superadmin/list-admins", async (req: Request, res: Response): Prom
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       try {
-        const resolved = await verifyFirebaseTokenAndResolveUser(authHeader.substring(7).trim());
+        const resolved = await resolveBearerUser(authHeader.substring(7).trim());
         caller = {
           uid: resolved.uid,
           email: resolved.email,
@@ -3470,61 +3222,6 @@ app.post("/api/mobile/auth/token-login", authLimiter, async (req: Request, res: 
   }
 });
 
-// Troca um Token Pessoal Mobile válido (`syse_...`) por um Firebase Custom Token (RS256 via Admin SDK)
-app.post("/api/mobile/auth/firebase-token", authLimiter, async (req: Request, res: Response): Promise<any> => {
-  try {
-    const authHeader = req.headers.authorization;
-    const bearer = authHeader && authHeader.startsWith("Bearer ") ? authHeader.split("Bearer ")[1].trim() : "";
-    const rawToken = String(req.headers["x-mobile-token"] || bearer || req.body?.token || "").trim();
-
-    if (!rawToken) {
-      return res.status(400).json({ ok: false, code: "missing_token", error: "Token de acesso mobile obrigatório." });
-    }
-
-    const verified = await verifyUserAccessToken(rawToken);
-    if (!verified) {
-      return res.status(401).json({
-        ok: false,
-        code: "invalid_mobile_token",
-        error: "Token de acesso inválido, revogado ou expirado.",
-      });
-    }
-
-    const uid = String(verified.user.uid || "").trim();
-    const role = String(verified.user.role || "estudante");
-    const tenantId = String(verified.user.tenant_id || "default");
-    const claims: Record<string, any> = {
-      tenant_id: tenantId,
-      role,
-      tipo: role,
-      mobile: true,
-    };
-    if (verified.tokenRecord?.escola_id) {
-      claims.escola_id = String(verified.tokenRecord.escola_id);
-    }
-
-    try {
-      const adminAuth = getAuth(getFirebaseAdminInstance());
-      const customToken = await adminAuth.createCustomToken(uid, claims);
-      return res.json({
-        ok: true,
-        customToken,
-        expiresIn: 3600,
-        uid,
-        claims,
-      });
-    } catch (credErr: any) {
-      return res.status(501).json({
-        ok: false,
-        code: "firebase_not_configured",
-        error: credErr?.message || "Credenciais de conta de serviço Firebase não configuradas neste servidor.",
-      });
-    }
-  } catch (err: any) {
-    return res.status(500).json({ ok: false, error: err?.message || "Erro ao gerar custom token Firebase." });
-  }
-});
-
 // Autenticação Mobile via E-mail/Senha -> devolve sessão + hint/novo token + todos os dados do utilizador
 app.post("/api/mobile/auth/login", authLimiter, async (req: Request, res: Response): Promise<any> => {
   try {
@@ -3598,7 +3295,7 @@ app.post("/api/mobile/auth/login", authLimiter, async (req: Request, res: Respon
   }
 });
 
-// Retorna todos os dados do utilizador autenticado (via Token Mobile, Sessão ou Firebase JWT)
+// Retorna todos os dados do utilizador autenticado (via Token Mobile ou Sessão)
 app.get("/api/mobile/me/bootstrap", requireAuth, async (req: Request, res: Response): Promise<any> => {
   try {
     const bootstrap = await buildMobileUserBootstrapPayload(req.user!);
@@ -3771,11 +3468,6 @@ app.post(
 );
 
 app.get("/api/mobile/sync/config", (req: Request, res: Response) => {
-  const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
-  let firebaseCfg: Record<string, any> = {};
-  try {
-    firebaseCfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-  } catch {}
   const protocol = req.headers["x-forwarded-proto"] || req.protocol || "https";
   const host = req.get("host") || "";
   const origin = host ? `${protocol}://${host}` : process.env.APP_URL || "https://sge.neltonbenedito1.workers.dev";
@@ -3783,17 +3475,8 @@ app.get("/api/mobile/sync/config", (req: Request, res: Response) => {
     schemaVersion: 1,
     platform: "express-shared",
     apiBaseUrl: origin,
-    firebase: {
-      projectId: firebaseCfg.projectId || process.env.FIREBASE_PROJECT_ID || "sentinel-fef50",
-      appId: firebaseCfg.appId || "",
-      authDomain: firebaseCfg.authDomain || "",
-      firestoreDatabaseId: firebaseCfg.firestoreDatabaseId || "ai-studio-sistemadegerenci-28932b91-5d0c-465c-a833-bdfb1270cde1",
-      storageBucket: firebaseCfg.storageBucket || "",
-      messagingSenderId: firebaseCfg.messagingSenderId || "",
-      oAuthClientId: firebaseCfg.oAuthClientId || "",
-    },
     sync: {
-      mode: "bidirectional-realtime",
+      mode: "polling-delta",
       collectionPartitionKeys: { default: "tenant_id", planoAulas: "tenantId" },
       collections: Array.from(MOBILE_SYNC_COLLECTIONS),
     },
@@ -3848,7 +3531,7 @@ app.get("/api/mobile/sync/delta", requireAuth, forbidAssistantRole, async (req: 
     const updatedField = colName === "planoAulas" ? "updatedAt" : "updated_at";
 
     const db = getFirestoreInstance();
-    let q: FirebaseFirestore.Query = db.collection(colName).where(tenantField, "==", tenantId);
+    let q: any = db.collection(colName).where(tenantField, "==", tenantId);
     if (since) {
       q = q.where(updatedField, ">", since).orderBy(updatedField, "asc");
     }
@@ -3995,6 +3678,8 @@ app.post("/api/errors/report", apiLimiter, optionalAuth, async (req: Request, re
 });
 
 // 404 API Guard: any unmatched /api route returns JSON (prevents Vite SPA HTML fallback from returning <!doctype html>)
+app.use("/api/db", createExpressDataApi());
+
 app.use("/api", (req: Request, res: Response) => {
   res.status(404).json({
     ok: false,
@@ -4064,6 +3749,15 @@ app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
 
 // Mount Vite or static server
 async function startServer() {
+  const storeDriver = await initStoreFromEnv();
+  logSecurityEvent("INFO", "db_driver_ready", { driver: storeDriver });
+  try {
+    const adminBoot = await ensureInitialSuperAdmin();
+    if (adminBoot.created) logSecurityEvent("SECURITY", "initial_superadmin_ready", { email: adminBoot.email });
+  } catch (err: any) {
+    logSecurityEvent("ERROR", "initial_superadmin_failed", { error: err?.message || String(err) });
+  }
+
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },

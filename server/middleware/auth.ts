@@ -1,268 +1,19 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Autenticação do servidor. A identidade vem de sessões próprias (`st1.*`, cookie ou x-session-id)
+ * e de tokens de acesso móvel (`syse_*`). A base de dados é o Cloudflare D1 (ver server/db/store.ts).
  */
 
 import { Request, Response, NextFunction } from 'express';
-import { getAuth } from 'firebase-admin/auth';
-import { getApps, initializeApp, App } from 'firebase-admin/app';
-import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
-import { initializeApp as initClientApp, getApps as getClientApps } from 'firebase/app';
-import {
-  initializeFirestore as initClientFirestore,
-  getFirestore as getClientFirestoreExisting,
-  doc as clientDoc,
-  collection as clientCollection,
-  getDoc as clientGetDoc,
-  getDocs as clientGetDocs,
-  getCountFromServer as clientGetCountFromServer,
-  setDoc as clientSetDoc,
-  updateDoc as clientUpdateDoc,
-  deleteDoc as clientDeleteDoc,
-  addDoc as clientAddDoc,
-  query as clientQuery,
-  where as clientWhere,
-  orderBy as clientOrderBy,
-  limit as clientLimit,
-  startAfter as clientStartAfter,
-  writeBatch as clientWriteBatch,
-  runTransaction as clientRunTransaction,
-  serverTimestamp as clientServerTimestamp,
-  deleteField as clientDeleteField,
-} from 'firebase/firestore';
-import fs from 'fs';
-import path from 'path';
-import crypto from 'crypto';
 import { getSession } from '../security/authManager';
 import { enrichRequestContext } from '../security/logger';
+import { firestore } from '../db/store';
 
-let adminApp: App | null = null;
-let cachedDatabaseId: string | undefined = undefined;
-
-function loadAppletConfig(): { projectId: string; apiKey: string; firestoreDatabaseId?: string } {
-  let cfg: any = {
-    projectId: process.env.FIREBASE_PROJECT_ID || 'sentinel-fef50',
-    apiKey: process.env.FIREBASE_API_KEY || '',
-    firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID || undefined,
-  };
-  try {
-    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      cfg = { ...cfg, ...parsed };
-    }
-  } catch {
-    // fallback to env/defaults
-  }
-  cachedDatabaseId = cfg.firestoreDatabaseId || undefined;
-  return cfg;
-}
-
-export function getFirebaseAdminInstance(): App {
-  if (!adminApp) {
-    const apps = getApps();
-    if (apps.length > 0) {
-      adminApp = apps[0]!;
-    } else {
-      const cfg = loadAppletConfig();
-      adminApp = initializeApp({ projectId: cfg.projectId });
-    }
-  }
-  return adminApp;
-}
-
-function sanitizeData(data: any): any {
-  if (!data || typeof data !== 'object') return data;
-  if (Array.isArray(data)) return data.map(sanitizeData);
-  const out: any = {};
-  for (const [k, v] of Object.entries(data)) {
-    if (v && typeof v === 'object') {
-      const vAny = v as any;
-      if (vAny.constructor?.name === 'DeleteFieldValueImpl' || vAny._methodName === 'FieldValue.delete') {
-        out[k] = clientDeleteField();
-        continue;
-      }
-      if (vAny.constructor?.name === 'ServerTimestampFieldValueImpl' || vAny._methodName === 'FieldValue.serverTimestamp') {
-        out[k] = clientServerTimestamp();
-        continue;
-      }
-    }
-    out[k] = sanitizeData(v);
-  }
-  return out;
-}
-
-let clientFirestoreInstance: any = null;
-function getClientFirestore() {
-  if (!clientFirestoreInstance) {
-    const cfg = loadAppletConfig();
-    const app = getClientApps().length > 0 ? getClientApps()[0]! : initClientApp(cfg);
-    try {
-      clientFirestoreInstance = initClientFirestore(app, {}, cfg.firestoreDatabaseId);
-    } catch {
-      clientFirestoreInstance = cfg.firestoreDatabaseId
-        ? getClientFirestoreExisting(app, cfg.firestoreDatabaseId)
-        : getClientFirestoreExisting(app);
-    }
-  }
-  return clientFirestoreInstance;
-}
-
-function createDocRef(cDb: any, colPath: string, docId: string): any {
-  const dRef = clientDoc(cDb, colPath, docId);
-  return {
-    id: docId,
-    path: `${colPath}/${docId}`,
-    _rawRef: dRef,
-    async get() {
-      const snap = await clientGetDoc(dRef);
-      return {
-        id: snap.id,
-        exists: snap.exists(),
-        data: () => snap.data(),
-        _rawSnap: snap,
-      };
-    },
-    async set(data: any, options?: { merge?: boolean }) {
-      const sanitized = sanitizeData(data);
-      return clientSetDoc(dRef, sanitized, options);
-    },
-    async update(data: any) {
-      const sanitized = sanitizeData(data);
-      return clientUpdateDoc(dRef, sanitized);
-    },
-    async delete() {
-      return clientDeleteDoc(dRef);
-    },
-    collection(subColName: string) {
-      return createCollectionRef(cDb, `${colPath}/${docId}/${subColName}`);
-    },
-  };
-}
-
-function createCollectionRef(cDb: any, colPath: string): any {
-  const baseColRef = clientCollection(cDb, colPath);
-
-  function buildQuery(constraints: any[] = []): any {
-    return {
-      where(field: string, op: any, val: any) {
-        return buildQuery([...constraints, clientWhere(field, op, val)]);
-      },
-      orderBy(field: string, direction?: 'asc' | 'desc') {
-        return buildQuery([...constraints, clientOrderBy(field, direction || 'asc')]);
-      },
-      limit(n: number) {
-        return buildQuery([...constraints, clientLimit(n)]);
-      },
-      startAfter(cursor: any) {
-        const raw = cursor?._rawSnap || cursor;
-        return buildQuery([...constraints, clientStartAfter(raw)]);
-      },
-      async count() {
-        const q = constraints.length > 0 ? clientQuery(baseColRef, ...constraints) : baseColRef;
-        const aggSnap = await clientGetCountFromServer(q);
-        return { data: () => ({ count: aggSnap.data().count }) };
-      },
-      async get() {
-        const q = constraints.length > 0 ? clientQuery(baseColRef, ...constraints) : baseColRef;
-        const snap = await clientGetDocs(q);
-        return {
-          empty: snap.empty,
-          size: snap.size,
-          docs: snap.docs.map((d) => ({
-            id: d.id,
-            exists: d.exists(),
-            data: () => d.data(),
-            ref: createDocRef(cDb, colPath, d.id),
-            _rawSnap: d,
-          })),
-        };
-      },
-      doc(id?: string) {
-        const actualId = id && id.trim().length > 0 ? id.trim() : crypto.randomUUID();
-        return createDocRef(cDb, colPath, actualId);
-      },
-      async add(data: any) {
-        const sanitized = sanitizeData(data);
-        const res = await clientAddDoc(baseColRef, sanitized);
-        return createDocRef(cDb, colPath, res.id);
-      },
-    };
-  }
-
-  return buildQuery();
-}
-
-export function getFirestoreInstance(): any {
-  if (
-    process.env.USE_ADMIN_FIRESTORE === 'true' &&
-    (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.FIREBASE_SERVICE_ACCOUNT_JSON)
-  ) {
-    const app = getFirebaseAdminInstance();
-    if (!cachedDatabaseId) loadAppletConfig();
-    return cachedDatabaseId ? getAdminFirestore(app, cachedDatabaseId) : getAdminFirestore(app);
-  }
-
-  const cDb = getClientFirestore();
-  return {
-    collection(colName: string) {
-      return createCollectionRef(cDb, colName);
-    },
-    batch() {
-      const realBatch = clientWriteBatch(cDb);
-      return {
-        set(docRef: any, data: any, options?: { merge?: boolean }) {
-          const target = docRef?._rawRef || docRef;
-          realBatch.set(target, sanitizeData(data), options as any);
-          return this;
-        },
-        update(docRef: any, data: any) {
-          const target = docRef?._rawRef || docRef;
-          realBatch.update(target, sanitizeData(data));
-          return this;
-        },
-        delete(docRef: any) {
-          const target = docRef?._rawRef || docRef;
-          realBatch.delete(target);
-          return this;
-        },
-        async commit() {
-          return realBatch.commit();
-        },
-      };
-    },
-    async runTransaction(updateFunction: (transaction: any) => Promise<any>) {
-      return clientRunTransaction(cDb, async (tx) => {
-        const txWrapper = {
-          async get(docRef: any) {
-            const target = docRef?._rawRef || docRef;
-            const snap = await tx.get(target);
-            return {
-              id: snap.id,
-              exists: snap.exists(),
-              data: () => snap.data(),
-            };
-          },
-          set(docRef: any, data: any, options?: any) {
-            const target = docRef?._rawRef || docRef;
-            tx.set(target, sanitizeData(data), options);
-            return txWrapper;
-          },
-          update(docRef: any, data: any) {
-            const target = docRef?._rawRef || docRef;
-            tx.update(target, sanitizeData(data));
-            return txWrapper;
-          },
-          delete(docRef: any) {
-            const target = docRef?._rawRef || docRef;
-            tx.delete(target);
-            return txWrapper;
-          },
-        };
-        return updateFunction(txWrapper);
-      });
-    },
-  };
+/** Fachada de documentos (API tipo Firestore-admin) sobre D1. */
+export function getFirestoreInstance(): typeof firestore {
+  return firestore;
 }
 
 export interface AuthenticatedUser {
@@ -289,19 +40,13 @@ interface CachedAuthResolution {
 }
 const authResolutionCache = new Map<string, CachedAuthResolution>();
 const revocationCheckCache = new Map<string, { revokedAfter: number; checkedAt: number }>();
-const verifiedTokenCache = new Map<string, { decoded: any; cachedAt: number }>();
 const AUTH_RESOLUTION_CACHE_TTL_MS = 10_000;
 const REVOCATION_CACHE_TTL_MS = 5_000;
-const VERIFIED_TOKEN_CACHE_TTL_MS = 15_000;
-const IAM_REVOCATION_BACKOFF_MS = 10 * 60 * 1000;
-let iamRevocationUnavailableUntil = 0;
 
 export function invalidateAuthResolutionCache(uidOrEmail?: string): void {
   if (!uidOrEmail) {
     authResolutionCache.clear();
     revocationCheckCache.clear();
-    verifiedTokenCache.clear();
-    iamRevocationUnavailableUntil = 0;
     return;
   }
   const needle = uidOrEmail.toLowerCase();
@@ -311,59 +56,6 @@ export function invalidateAuthResolutionCache(uidOrEmail?: string): void {
     }
   }
   revocationCheckCache.delete(uidOrEmail);
-  verifiedTokenCache.clear();
-}
-
-/**
- * Verifies Firebase ID token resiliently.
- * On Starter Tier / Google-hosted projects where Identity Toolkit Admin IAM is absent,
- * verifyIdToken(token, true) fails on the revocation lookup; fall back safely to
- * verifyIdToken(token, false) (local JWKS RSA signature check) while NEVER swallowing
- * genuine token revocation, expiration, disabled-user, or signature errors.
- */
-export async function verifyFirebaseIdTokenSafe(idToken: string, checkRevoked = true): Promise<any> {
-  const tokenKey = crypto.createHash('sha256').update(idToken).digest('hex');
-  const now = Date.now();
-  const cachedToken = verifiedTokenCache.get(tokenKey);
-  if (cachedToken && now - cachedToken.cachedAt < VERIFIED_TOKEN_CACHE_TTL_MS) {
-    const expMs = typeof cachedToken.decoded?.exp === 'number' ? cachedToken.decoded.exp * 1000 : Infinity;
-    if (expMs > now + 2000) {
-      return cachedToken.decoded;
-    }
-    verifiedTokenCache.delete(tokenKey);
-  }
-
-  const admin = getFirebaseAdminInstance();
-  const fbAuth = getAuth(admin);
-  const shouldCheckRevoked = checkRevoked && now >= iamRevocationUnavailableUntil;
-
-  let decoded: any;
-  try {
-    decoded = await fbAuth.verifyIdToken(idToken, shouldCheckRevoked);
-  } catch (error: any) {
-    const code = error?.code || '';
-    const isGenuineTokenFailure =
-      code === 'auth/id-token-revoked' ||
-      code === 'auth/id-token-expired' ||
-      code === 'auth/user-disabled' ||
-      code === 'auth/argument-error' ||
-      code === 'auth/invalid-id-token';
-
-    if (!shouldCheckRevoked || isGenuineTokenFailure) {
-      throw error;
-    }
-
-    // Admin IAM / IdentityToolkit unavailable on this project tier -> verify signature & expiry locally
-    // and avoid repeating the ~600ms failing IAM network round-trip on every subsequent request.
-    iamRevocationUnavailableUntil = Date.now() + IAM_REVOCATION_BACKOFF_MS;
-    decoded = await fbAuth.verifyIdToken(idToken, false);
-  }
-
-  if (verifiedTokenCache.size > 2000) {
-    verifiedTokenCache.clear();
-  }
-  verifiedTokenCache.set(tokenKey, { decoded, cachedAt: Date.now() });
-  return decoded;
 }
 
 function assertNotRevokedByTimestamp(revokedAfter: number, decoded: any): void {
@@ -627,13 +319,29 @@ export async function resolveUserAuthorizationFromFirestore(decoded: any): Promi
   return user;
 }
 
-export async function verifyFirebaseTokenAndResolveUser(idToken: string): Promise<AuthenticatedUser> {
-  const decoded = await verifyFirebaseIdTokenSafe(idToken, true);
-  return await resolveUserAuthorizationFromFirestore(decoded);
+/**
+ * Resolve o utilizador a partir de um token Bearer de sessão (`st1.*`).
+ * Lança erros com `code` (`auth/invalid-id-token`) para manter o contrato dos chamadores.
+ */
+export async function resolveBearerUser(token: string): Promise<AuthenticatedUser> {
+  const session = token && token.startsWith('st1.') ? await getSession(token) : undefined;
+  if (!session) {
+    const err: any = new Error('Sessão inválida ou expirada.');
+    err.code = 'auth/invalid-id-token';
+    throw err;
+  }
+  return {
+    uid: session.userId,
+    email: session.email,
+    ...(session.nome ? { nome: session.nome } : {}),
+    role: session.role,
+    tenant_id: session.tenantId,
+    must_reset_password: Boolean(session.must_reset_password),
+  };
 }
 
 /**
- * Middleware that verifies Firebase ID Token, Stateless Session Token (st1.*),
+ * Middleware que verifica o token de sessão stateless (st1.*),
  * or Personal Mobile Access Token (syse_*) from Authorization Bearer / headers.
  */
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<any> {
@@ -751,7 +459,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   try {
-    req.user = await verifyFirebaseTokenAndResolveUser(bearerToken);
+    req.user = await resolveBearerUser(bearerToken);
     enrichRequestContext({
       tenantId: req.user.tenant_id,
       userId: req.user.uid,
@@ -871,7 +579,7 @@ export async function optionalAuth(req: Request, res: Response, next: NextFuncti
   }
 
   try {
-    req.user = await verifyFirebaseTokenAndResolveUser(bearerToken);
+    req.user = await resolveBearerUser(bearerToken);
     enrichRequestContext({
       tenantId: req.user.tenant_id,
       userId: req.user.uid,
