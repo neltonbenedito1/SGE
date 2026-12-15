@@ -117,7 +117,6 @@ let aiMod: typeof import('../server/services/supportAiService');
 let teamMod: typeof import('../server/services/supportTeamService');
 
 const prevUseAdmin = process.env.USE_ADMIN_FIRESTORE;
-const prevSvcJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 const prevGeminiKey = process.env.GEMINI_API_KEY;
 const prevEncSecret = process.env.FIELD_ENCRYPTION_KEY;
 
@@ -133,26 +132,13 @@ describe('Workflow Studio Upgrade (Catalogo, Validacao, Execucao, Webhooks, Plug
   beforeAll(async () => {
     vi.resetModules();
     process.env.USE_ADMIN_FIRESTORE = 'true';
-    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '{}';
     process.env.GEMINI_API_KEY = 'test-gemini-key';
     process.env.FIELD_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
-
-    vi.doMock('firebase-admin/app', () => ({
-      getApps: () => [{ name: '[DEFAULT]' }],
-      initializeApp: () => ({ name: '[DEFAULT]' }),
-    }));
-    vi.doMock('firebase-admin/auth', () => ({
-      getAuth: () => ({
-        verifyIdToken: vi.fn(),
-        getUserByEmail: vi.fn(),
-        createUser: vi.fn(),
-        updateUser: vi.fn(),
-        setCustomUserClaims: vi.fn(),
-        revokeRefreshTokens: vi.fn(),
-      }),
-    }));
-    vi.doMock('firebase-admin/firestore', () => ({
-      getFirestore: () => ({
+    vi.doMock('../server/db/store', () => ({
+      FieldValue: { serverTimestamp: () => new Date().toISOString(), delete: () => undefined, increment: (n: number) => n },
+      setStoreDriver: () => {},
+      getStoreDriver: () => ({}),
+      firestore: ({
         collection: (col: string) => makeQuery(col),
         batch: () => {
           const ops: Array<() => Promise<void>> = [];
@@ -195,17 +181,13 @@ describe('Workflow Studio Upgrade (Catalogo, Validacao, Execucao, Webhooks, Plug
   });
 
   afterAll(() => {
-    vi.doUnmock('firebase-admin/app');
-    vi.doUnmock('firebase-admin/auth');
-    vi.doUnmock('firebase-admin/firestore');
+    vi.doUnmock('../server/db/store');
     vi.doUnmock('../server/security/audit');
     vi.doUnmock('@google/genai');
     vi.resetModules();
 
     if (prevUseAdmin === undefined) delete process.env.USE_ADMIN_FIRESTORE;
     else process.env.USE_ADMIN_FIRESTORE = prevUseAdmin;
-    if (prevSvcJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-    else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSvcJson;
     if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGeminiKey;
     if (prevEncSecret === undefined) delete process.env.FIELD_ENCRYPTION_KEY;

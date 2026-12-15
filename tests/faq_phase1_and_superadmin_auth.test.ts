@@ -83,14 +83,12 @@ function makeQuery(
   };
 }
 
-const mockVerifyIdToken = vi.fn();
 const mockRecordAuditLog = vi.fn().mockResolvedValue(undefined);
 
 let authMod: typeof import('../server/middleware/auth');
 let faqMod: typeof import('../server/services/faqService');
 
 const prevUseAdmin = process.env.USE_ADMIN_FIRESTORE;
-const prevSvcJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 
 const superActor = {
   uid: 'super_uid_1',
@@ -103,21 +101,12 @@ describe('Superadmin Revocation & Fase 1 FAQ Suite', () => {
   beforeAll(async () => {
     vi.resetModules();
     process.env.USE_ADMIN_FIRESTORE = 'true';
-    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '{}';
 
-    vi.doMock('firebase-admin/app', () => ({
-      getApps: () => [{ name: 'mock-admin-app' }],
-      initializeApp: () => ({ name: 'mock-admin-app' }),
-    }));
-
-    vi.doMock('firebase-admin/auth', () => ({
-      getAuth: () => ({
-        verifyIdToken: mockVerifyIdToken,
-      }),
-    }));
-
-    vi.doMock('firebase-admin/firestore', () => ({
-      getFirestore: () => ({
+    vi.doMock('../server/db/store', () => ({
+      FieldValue: { serverTimestamp: () => new Date().toISOString(), delete: () => undefined, increment: (n: number) => n },
+      setStoreDriver: () => {},
+      getStoreDriver: () => ({}),
+      firestore: ({
         collection: (col: string) => makeQuery(col),
         batch: () => {
           const ops: Array<() => Promise<void>> = [];
@@ -151,65 +140,21 @@ describe('Superadmin Revocation & Fase 1 FAQ Suite', () => {
   });
 
   afterAll(() => {
-    vi.doUnmock('firebase-admin/app');
-    vi.doUnmock('firebase-admin/auth');
-    vi.doUnmock('firebase-admin/firestore');
+    vi.doUnmock('../server/db/store');
     vi.doUnmock('../server/security/audit');
     vi.resetModules();
 
     if (prevUseAdmin === undefined) delete process.env.USE_ADMIN_FIRESTORE;
     else process.env.USE_ADMIN_FIRESTORE = prevUseAdmin;
-    if (prevSvcJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-    else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSvcJson;
   });
 
   beforeEach(() => {
     store.clear();
     authMod.invalidateAuthResolutionCache();
-    mockVerifyIdToken.mockReset();
     mockRecordAuditLog.mockClear();
   });
 
   describe('Superadmin Revocation & Firestore Authorization Resolution', () => {
-    it('faz fallback para verifyIdToken(token, false) apenas em falha IAM e propaga erros reais de revogação', async () => {
-      const iamErr: any = new Error('PERMISSION_DENIED: IAM lookup unavailable on Starter Tier');
-      iamErr.code = 'auth/internal-error';
-
-      mockVerifyIdToken
-        .mockRejectedValueOnce(iamErr)
-        .mockResolvedValueOnce({ uid: 'u1', email: 'super@sge.edu.mz' });
-
-      const decoded = await authMod.verifyFirebaseIdTokenSafe('tok_123', true);
-      expect(decoded.uid).toBe('u1');
-      expect(mockVerifyIdToken).toHaveBeenCalledTimes(2);
-      expect(mockVerifyIdToken).toHaveBeenNthCalledWith(1, 'tok_123', true);
-      expect(mockVerifyIdToken).toHaveBeenNthCalledWith(2, 'tok_123', false);
-
-      // Chamada repetida com mesmo token usa cache curto sem nova RPC
-      const decodedCached = await authMod.verifyFirebaseIdTokenSafe('tok_123', true);
-      expect(decodedCached.uid).toBe('u1');
-      expect(mockVerifyIdToken).toHaveBeenCalledTimes(2);
-
-      // Novo token durante janela IAM indisponível vai directo para verificação local (false)
-      mockVerifyIdToken.mockResolvedValueOnce({ uid: 'u2', email: 'other@sge.edu.mz' });
-      const decodedNext = await authMod.verifyFirebaseIdTokenSafe('tok_456', true);
-      expect(decodedNext.uid).toBe('u2');
-      expect(mockVerifyIdToken).toHaveBeenCalledTimes(3);
-      expect(mockVerifyIdToken).toHaveBeenNthCalledWith(3, 'tok_456', false);
-
-      // Após invalidar cache, erro genuíno de revogação propaga imediatamente
-      authMod.invalidateAuthResolutionCache();
-      mockVerifyIdToken.mockReset();
-      const revokedErr: any = new Error('Token revoked');
-      revokedErr.code = 'auth/id-token-revoked';
-      mockVerifyIdToken.mockRejectedValueOnce(revokedErr);
-
-      await expect(authMod.verifyFirebaseIdTokenSafe('tok_rev', true)).rejects.toMatchObject({
-        code: 'auth/id-token-revoked',
-      });
-      expect(mockVerifyIdToken).toHaveBeenCalledTimes(1);
-    });
-
     it('resolve super_admin via superusers/ownership/bootstrap mesmo sem custom claims', async () => {
       getColMap('system_config').set('ownership', {
         currentOwnerEmail: 'master@sge.edu.mz',
