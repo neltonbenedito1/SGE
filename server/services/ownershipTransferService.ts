@@ -78,6 +78,15 @@ export async function executeOwnershipTransfer(params: {
     throw new Error('O novo administrador deve possuir um e-mail diferente do administrador atual.');
   }
 
+  // Reautenticação obrigatória: a palavra-passe atual do titular tem de estar correta
+  {
+    const { authenticateServerUser } = await import('../security/authManager');
+    const cur = await authenticateServerUser(params.callerEmail, String(params.currentAdminPassword || ''));
+    if (!cur || cur.id !== params.callerUid) {
+      throw new Error('A palavra-passe atual do administrador está incorreta.');
+    }
+  }
+
   // 3. Trava de concorrência
   if (isTransferInProgress) {
     throw new Error('Já existe uma transferência de administração em andamento. Aguarde a conclusão.');

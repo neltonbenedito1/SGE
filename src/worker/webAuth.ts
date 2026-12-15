@@ -518,6 +518,146 @@ export function registerWebAuthRoutes<E extends WebEnv>(app: Hono<{ Bindings: E 
     return c.json({ success: true, email, message: 'Palavra-passe redefinida com sucesso. Já pode iniciar sessão.' });
   });
 
+  // --- Gestão de utilizadores / super admins ------------------------------------------------------------------------
+  const isSuperRole = (r: string) => r === 'super_admin' || r === 'superadmin';
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const USER_ROLES = new Set(['admin', 'director', 'docente', 'pai', 'estudante', 'finance', 'super_admin']);
+
+  app.post('/api/auth/user/create', async (c) => {
+    const { session, viaBearer } = await resolveCaller(c);
+    if (!session) return c.json({ error: 'Sessão necessária.' }, 401);
+    if (session.must_reset_password) return c.json({ error: 'Redefinição de senha obrigatória.' }, 403);
+    if (!csrfOk(c, viaBearer)) return c.json({ error: 'Falha de validação CSRF.' }, 403);
+    if (!(isSuperRole(session.role) || session.role === 'tenant_admin' || session.role === 'admin')) {
+      return c.json({ error: 'Permissão insuficiente.' }, 403);
+    }
+    const b: any = await c.req.json().catch(() => ({}));
+    const email = String(b?.email || '').trim().toLowerCase();
+    const tempPassword = String(b?.tempPassword || '');
+    const role = String(b?.role || 'estudante');
+    const targetTenantId = String(b?.targetTenantId || '').trim();
+    const nome = String(b?.nome || '').trim();
+    if (!EMAIL_RE.test(email) || email.length > 120) return c.json({ code: 'invalid_input', error: 'E-mail inválido.' }, 400);
+    if (nome.length < 2 || nome.length > 120) return c.json({ code: 'invalid_input', error: 'Nome deve ter entre 2 e 120 caracteres.' }, 400);
+    if (!targetTenantId || targetTenantId.length > 128) return c.json({ code: 'invalid_input', error: 'targetTenantId é obrigatório.' }, 400);
+    if (!USER_ROLES.has(role)) return c.json({ code: 'invalid_input', error: 'Perfil inválido.' }, 400);
+    const pol = validatePasswordPolicy(tempPassword, email);
+    if (!pol.valid) return c.json({ code: 'invalid_input', error: pol.errors[0] || 'Palavra-passe temporária fraca.' }, 400);
+
+    if (!isSuperRole(session.role)) {
+      if (targetTenantId !== session.tenantId) return c.json({ error: 'Tenant Admin só pode criar usuários para sua própria instituição.' }, 403);
+      if (role === 'super_admin') return c.json({ error: 'Tenant Admin não pode criar perfis de Super Admin.' }, 403);
+    }
+    const [du, ds] = await Promise.all([findByEmail('users', email, 1), findByEmail('superusers', email, 1)]);
+    if (du.length || ds.length) return c.json({ error: 'Este endereço de e-mail já está em uso no sistema.' }, 409);
+
+    const uid = 'usr_' + randomHex(12);
+    const salt = randomHex(16);
+    const now = FieldValue.serverTimestamp();
+    await firestore.collection('users').doc(uid).set({
+      id: uid, uid, email, nome, tipo: role, role, tenant_id: targetTenantId, tenantId: targetTenantId, ativo: true,
+      passwordHash: await hashPasswordPBKDF2(tempPassword, salt), salt, mustChangePassword: true, requer_alteracao_senha: true,
+      created_by: session.userId, createdAt: now, updatedAt: now,
+    });
+    await audit({ actor_id: session.userId, actor_email: session.email, actor_role: session.role, action: 'create', entity: 'User', entity_id: uid, tenant_id: targetTenantId, metadata: { email, role } });
+    return c.json({ success: true, uid, message: 'Usuário criado com sucesso com redefinição de senha obrigatória no primeiro acesso.' });
+  });
+
+  app.post('/api/superadmin/create-admin', async (c) => {
+    const { session, viaBearer } = await resolveCaller(c);
+    const status = await getBootstrapStatus();
+    const bootstrapping = !status.initialized && status.allowsBootstrap;
+    if (!bootstrapping) {
+      if (!session || !isSuperRole(session.role)) return c.json({ error: 'Acesso negado: o cadastro de superadministradores é restrito ao Superadministrador ativo.' }, 403);
+      if (!csrfOk(c, viaBearer)) return c.json({ error: 'Falha de validação CSRF.' }, 403);
+    }
+    const b: any = await c.req.json().catch(() => ({}));
+    const email = String(b?.email || '').trim().toLowerCase();
+    const password = String(b?.password || '');
+    const nome = String(b?.nome || '').trim().slice(0, 120) || 'Super Administrador';
+    if (!email || !password) return c.json({ error: 'E-mail e senha são obrigatórios.' }, 400);
+    if (!EMAIL_RE.test(email)) return c.json({ error: 'Formato de e-mail institucional inválido.' }, 400);
+    if (password !== String(b?.confirmPassword ?? '')) return c.json({ error: 'A confirmação de senha não coincide com a senha digitada.' }, 400);
+    const pol = validatePasswordPolicy(password, email);
+    if (!pol.valid) return c.json({ error: pol.errors[0] || 'A senha não cumpre a política de segurança.' }, 400);
+
+    if (bootstrapping) {
+      try {
+        const created = await bootstrapSuperAdmin({ email, password, nome, ip: c.req.header('cf-connecting-ip') || '' });
+        const { token } = await issueSession(c.env, { userId: created.uid, role: 'super_admin', tenantId: 'super-admin', email, nome, must_reset_password: false });
+        const csrf = newCsrfToken();
+        sessionCookie(c, token, csrf);
+        return c.json({ success: true, sessionId: token, csrfToken: csrf, user: { id: created.uid, email, nome, role: 'super_admin' } }, 201);
+      } catch (e: any) {
+        return c.json({ error: e?.message || 'Falha ao cadastrar superadministrador.' }, 400);
+      }
+    }
+
+    // Reutiliza o registo existente do e-mail (nunca um uid vindo do cliente)
+    const existing = (await findByEmail('superusers', email, 1))[0] || (await findByEmail('users', email, 1))[0];
+    const uid = existing ? String(existing.id) : `superadmin_${Date.now()}_${randomHex(6)}`;
+    const salt = randomHex(32);
+    const hash = await hashPasswordPBKDF2(password, salt);
+    const nowIso = new Date().toISOString();
+    const batch = firestore.batch();
+    batch.set(firestore.collection('superusers').doc(uid), { uid, email, nome, role: 'super_admin', tipo: 'super_admin', ativo: true, passwordHash: hash, salt, createdAt: nowIso, createdBy: session!.email }, { merge: true });
+    batch.set(firestore.collection('users').doc(uid), { id: uid, uid, email, nome, role: 'super_admin', tipo: 'super_admin', tenant_id: 'super-admin', ativo: true, mustChangePassword: false, createdAt: nowIso, createdBy: session!.email }, { merge: true });
+    await batch.commit();
+    await audit({ actor_id: session!.userId, actor_email: session!.email, actor_role: 'super_admin', action: 'create', entity: 'superusers', entity_id: uid, tenant_id: 'super-admin', metadata: { newAdminEmail: email } });
+    return c.json({ success: true, message: `Superadministrador ${email} cadastrado com sucesso!`, user: { id: uid, email, nome, role: 'super_admin' } }, 201);
+  });
+
+  app.post('/api/superadmin/transfer-ownership', async (c) => {
+    const { session, viaBearer } = await resolveCaller(c);
+    if (!session || !isSuperRole(session.role)) return c.json({ error: "Acesso negado: a funcionalidade 'Seder Administracao' é restrita ao Superadministrador ativo." }, 403);
+    if (!csrfOk(c, viaBearer)) return c.json({ error: 'Falha de validação CSRF. Pedido rejeitado.' }, 403);
+    const b: any = await c.req.json().catch(() => ({}));
+    const newEmail = String(b?.newAdminEmail || '').trim().toLowerCase();
+    const newPassword = String(b?.newPassword || '');
+    const currentPassword = String(b?.currentAdminPassword || '');
+    if (!EMAIL_RE.test(newEmail)) return c.json({ error: 'E-mail do novo administrador inválido.' }, 400);
+    if (newPassword !== String(b?.confirmPassword ?? '')) return c.json({ error: 'As palavras-passe não coincidem.' }, 400);
+    const pol = validatePasswordPolicy(newPassword, newEmail);
+    if (!pol.valid) return c.json({ error: pol.errors[0] || 'A nova palavra-passe não cumpre a política.' }, 400);
+    if (newEmail === session.email.toLowerCase()) return c.json({ error: 'O novo administrador deve possuir um e-mail diferente do administrador atual.' }, 400);
+
+    // Reautenticação obrigatória do titular atual
+    const cur = await authenticateWebUser(session.email, currentPassword);
+    if (!cur || !isSuperRole(cur.role) || cur.id !== session.userId) return c.json({ error: 'A palavra-passe atual do administrador está incorreta.' }, 403);
+
+    if ((await findByEmail('users', newEmail, 1)).length || (await findByEmail('superusers', newEmail, 1)).length) {
+      return c.json({ error: `O endereço ${newEmail} já está associado a uma conta no sistema.` }, 400);
+    }
+    const transferId = `transf_${Date.now()}_${randomHex(3)}`;
+    const newUid = `superadmin_${randomHex(12)}`;
+    const nowIso = new Date().toISOString();
+    const ts = FieldValue.serverTimestamp();
+    const salt = randomHex(16);
+    const hash = await hashPasswordPBKDF2(newPassword, salt);
+    try {
+      await firestore.runTransaction(async (tx: any) => {
+        const own = await tx.get(firestore.collection('system_config').doc('ownership'));
+        const owner = own.exists ? own.data()?.currentOwnerUid : null;
+        if (owner && owner !== session.userId) throw new Error('Apenas o titular atual pode transferir a administração principal.');
+        tx.set(firestore.collection('users').doc(newUid), { id: newUid, uid: newUid, email: newEmail, nome: 'Super Administrador (Titular)', role: 'super_admin', tipo: 'super_admin', tenant_id: 'super-admin', passwordHash: hash, salt, ativo: true, mustChangePassword: false, transferredFrom: session.userId, createdAt: nowIso, updatedAt: ts });
+        tx.set(firestore.collection('superusers').doc(newUid), { id: newUid, uid: newUid, email: newEmail, role: 'super_admin', isOwner: true, passwordHash: hash, salt, createdAt: nowIso, active: true });
+        tx.set(firestore.collection('system_config').doc('ownership'), { currentOwnerUid: newUid, currentOwnerEmail: newEmail, transferredAt: nowIso, previousOwnerUid: session.userId, previousOwnerEmail: session.email, transferId, updatedAt: ts }, { merge: true });
+        tx.set(firestore.collection('system_config').doc('bootstrap'), { initialized: true, primarySuperadminUid: newUid, primarySuperadminEmail: newEmail, lastTransferredAt: nowIso, updatedAt: ts }, { merge: true });
+        tx.delete(firestore.collection('superusers').doc(session.userId));
+        tx.set(firestore.collection('users').doc(session.userId), { role: 'revoked_superadmin', tipo: 'revoked_superadmin', ativo: false, ownershipTransferredAt: nowIso, updatedAt: ts }, { merge: true });
+      });
+    } catch (e: any) {
+      await firestore.collection('admin_transfers').doc(transferId).set({ id: transferId, state: 'failed', initiatedByUid: session.userId, targetEmail: newEmail, error: e?.message || '', createdAt: nowIso }).catch(() => {});
+      return c.json({ error: e?.message || 'Falha ao transferir administração.' }, 400);
+    }
+    await firestore.collection('admin_transfers').doc(transferId).set({ id: transferId, state: 'completed', initiatedByUid: session.userId, initiatedByEmail: session.email, targetEmail: newEmail, newAdminUid: newUid, createdAt: nowIso, completedAt: nowIso });
+    await revokeAllUserSessions(session.userId);
+    await audit({ actor_id: session.userId, actor_email: session.email, actor_role: 'super_admin', action: 'status_change', entity: 'SuperAdminOwnershipTransfer', entity_id: newUid, tenant_id: 'super-admin', metadata: { newOwnerEmail: newEmail, transferId } });
+    deleteCookie(c, 'sysedu_session_id', { path: '/' });
+    deleteCookie(c, 'sysedu_csrf_token', { path: '/' });
+    return c.json({ success: true, message: 'Titularidade e administração principal transferidas com sucesso. A sessão atual foi revogada.', newAdminUid: newUid, transferId });
+  });
+
   // --- /api/db ---------------------------------------------------------------------------------------------------
   const dbHandler = (mutating: boolean, fn: (db: D1Like, p: Principal | null, body: any) => Promise<unknown>) => async (c: any) => {
     try {
