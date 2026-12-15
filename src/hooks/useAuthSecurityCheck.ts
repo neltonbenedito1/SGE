@@ -5,7 +5,7 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { auth, db } from '../lib/firebase';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, onSnapshot } from '../lib/db';
 import { getUserSessionCookie, deleteCookie } from '../lib/cookies';
 
 export interface AuthSecurityStatus {

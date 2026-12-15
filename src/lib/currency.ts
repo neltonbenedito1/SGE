@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { collection, doc, getDocs, limit, onSnapshot, query, setDoc, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, onSnapshot, query, setDoc, writeBatch } from './db';
 import { db } from './firebase';
 
 export type SupportedCurrencyCode = 'MZN' | 'USD' | 'EUR' | 'ZAR' | 'BRL' | 'AOA' | 'GBP';

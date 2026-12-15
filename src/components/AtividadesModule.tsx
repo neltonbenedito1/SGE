@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { isFirestoreQuotaExhausted } from '../lib/localDb';
-import { collection, doc, getDocs, query, where } from 'firebase/firestore';
+import { collection, doc, getDocs, query, where } from '../lib/db';
 import { addDoc, updateDoc, setDoc, deleteDoc } from '../lib/guardedFirestore';
 import { sendBrowserNotification } from '../lib/browserNotifications';
 import { sendAppNotification, notifyActivityAssigned } from '../services/notificationDispatcher';

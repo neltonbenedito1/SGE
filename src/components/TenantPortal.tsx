@@ -19,7 +19,7 @@ import {
   limit,
   getDoc,
   onSnapshot
-} from 'firebase/firestore';
+} from '../lib/db';
 import {
   addDoc,
   updateDoc,
@@ -776,11 +776,11 @@ export default function TenantPortal({
 
   const handleSyncAllUsersToFirebase = async () => {
     if (tenantUsers.length === 0) {
-      showSystemNotification("Nenhum usuário encontrado para sincronizar com o Firebase.", "info");
+      showSystemNotification("Nenhum usuário encontrado para sincronizar com o SGE.", "info");
       return;
     }
     setIsSyncingAuth(true);
-    showSystemNotification("Sincronizando contas de utilizadores no Firebase Authentication...", "info");
+    showSystemNotification("Sincronizando contas de utilizadores no autenticação do SGE...", "info");
     let count = 0;
     try {
       for (const u of tenantUsers) {
@@ -790,9 +790,9 @@ export default function TenantPortal({
           if (success) count++;
         }
       }
-      showSystemNotification(`Sincronização concluída! ${count} conta(s) cadastradas e ativas no Firebase Auth.`, "sucesso");
+      showSystemNotification(`Sincronização concluída! ${count} conta(s) cadastradas e ativas na autenticação do SGE.`, "sucesso");
     } catch (err: any) {
-      showSystemNotification(`Erro na sincronização Firebase Auth: ${err?.message || err}`, "erro");
+      showSystemNotification(`Erro na verificação de contas: ${err?.message || err}`, "erro");
     } finally {
       setIsSyncingAuth(false);
     }
@@ -3463,7 +3463,7 @@ export default function TenantPortal({
     try {
       const shouldBeActive = isTargetAdmin ? true : resetPasswordForm.desbloquear;
 
-      // 1. Atualização via authSecurityService para garantir troca segura no Firebase Auth e revogação de tokens
+      // 1. Atualização via authSecurityService para garantir troca segura na autenticação do SGE e revogação de tokens
       try {
         await authSecurityService.changePassword({
           targetUid: resetPasswordTargetUser.id,
@@ -17274,11 +17274,11 @@ export default function TenantPortal({
                         <div className="flex items-center gap-2">
                           <h3 className="font-bold text-slate-800">Utilizadores e Acessos</h3>
                           <span className="bg-emerald-50 text-emerald-700 border border-emerald-200/60 px-2 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1">
-                            <ShieldCheck className="w-3 h-3 text-emerald-600" /> Firebase Auth Ativo
+                            <ShieldCheck className="w-3 h-3 text-emerald-600" /> Autenticação própria ativa
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          Todas as contas de utilizadores são cadastradas e sincronizadas no Firebase Authentication.
+                          Todas as contas de utilizadores são cadastradas e sincronizadas no autenticação do SGE.
                         </p>
                       </div>
                       {renderModuleRefreshButton('Utilizadores')}
@@ -17325,7 +17325,7 @@ export default function TenantPortal({
                         className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs py-2 px-3.5 rounded-lg flex items-center gap-1.5 cursor-pointer shadow-sm transition-all"
                       >
                         <ShieldCheck className="w-3.5 h-3.5" />
-                        {isSyncingAuth ? 'Sincronizando...' : 'Sincronizar no Firebase Auth'}
+                        {isSyncingAuth ? 'Sincronizando...' : 'Verificar contas'}
                       </button>
 
                       {isLimitReached('max_usuarios', tenantUsers.length) ? (

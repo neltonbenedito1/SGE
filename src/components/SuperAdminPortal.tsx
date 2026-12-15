@@ -28,7 +28,7 @@ import {
   writeBatch,
   QueryDocumentSnapshot,
   DocumentData
-} from 'firebase/firestore';
+} from '../lib/db';
 import { db, auth, registerUserInFirebaseAuth } from '../lib/firebase';
 import { invalidateGlobalCache, invalidateTenantCache, clearTenantCaches } from '../lib/referenceCache';
 import {
@@ -48,7 +48,6 @@ import {
 import { authSecurityService } from '../services/authSecurityService';
 import { LANGUAGES, translate } from '../lib/translation';
 import { localDb, syncLocalDataToFirestore, isFirestoreQuotaExhausted } from '../lib/localDb';
-import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
 import { Tenant, Plano, Pagamento, LogAdmin, SmtpConfig, Notificacao, TipoInstituicao } from '../types';
 import { INSTITUTION_TYPES, INSTITUTION_TYPE_CONFIG, getInstitutionConfig } from '../config/institutionTypes';
 import { INSTITUTION_FORM_SCHEMAS } from '../config/institutionFormSchemas';
@@ -917,78 +916,12 @@ export default function SuperAdminPortal({
 
   // Google Login for SMTP config
   async function handleGoogleSmtpLogin() {
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.addScope('https://www.googleapis.com/auth/gmail.send');
-      provider.addScope('https://www.googleapis.com/auth/userinfo.email');
-
-      const result = await signInWithPopup(auth, provider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (!credential || !credential.accessToken) {
-        throw new Error("Não foi possível obter o token de acesso do Google.");
-      }
-
-      const token = credential.accessToken;
-      const user = result.user;
-
-      localStorage.setItem('superadmin_gmail_oauth_token', token);
-      setGmailToken(token);
-
-      const updatedSmtp: SmtpConfig = {
-        ...globalSmtp,
-        id: 'system_global',
-        tenant_id: 'system',
-        smtp_type: 'gmail',
-        host: 'smtp.gmail.com',
-        port: 465,
-        user: user.email || '',
-        pass: '', // OAuth used instead
-        sender_email: user.email || '',
-        sender_name: user.displayName || (user.email ? user.email.split('@')[0] : 'SaaS Educacional'),
-        secure: true,
-        status: 'ativo',
-        gmail_token: token,
-        updated_at: new Date().toISOString()
-      };
-
-      setGlobalSmtp(updatedSmtp);
-      localDb.saveSmtpConfig(updatedSmtp);
-
-      // Save to Firestore smtp_configs System Global
-      try {
-        await setDoc(doc(db, 'smtp_configs', 'system_global'), updatedSmtp);
-      } catch (firestoreErr) {
-        console.warn("Could not write system_global to Firestore directly, saved to local DB:", firestoreErr);
-      }
-
-      showSystemNotification(`Conta do Gmail (${user.email}) vinculada com sucesso para e-mail corporativo!`, 'sucesso');
-    } catch (error: any) {
-      const errCode = error?.code || '';
-      const errMessage = error?.message || String(error);
-
-      // Gracefully handle user cancellation / closed popup without alarm
-      if (
-        errCode === 'auth/popup-closed-by-user' ||
-        errCode === 'auth/cancelled-popup-request' ||
-        errMessage.includes('popup-closed-by-user') ||
-        errMessage.includes('cancelled-popup-request')
-      ) {
-        console.info('[Google Auth] Janela de login com Google fechada pelo utilizador.');
-        showSystemNotification("Autenticação com Google cancelada pelo utilizador.", "info");
-        return;
-      }
-
-      console.error("Erro no login com Google:", error);
-
-      if (errCode === 'auth/unauthorized-domain' || errMessage.includes('unauthorized-domain')) {
-        setUnauthorizedDomainHost(window.location.hostname);
-        setShowUnauthorizedDomainModal(true);
-      } else if (errCode === 'auth/popup-blocked' || errMessage.includes('popup-blocked')) {
-        showSystemNotification("O navegador bloqueou o popup de autenticação do Google. Permita popups para este site ou utilize o modo Gmail com Senha de App.", "erro");
-      } else {
-        showSystemNotification(`Falha ao conectar com o Google: ${errMessage}`, "erro");
-      }
-    }
+    // O login Google usava o provedor do Firebase Auth, removido na migração para Cloudflare.
+    // Alternativas: SMTP com "Senha de App" do Gmail, ou um cliente OAuth próprio (Google Identity Services).
+    showSystemNotification(
+      'O login com Google já não está disponível. Configure o Gmail por SMTP com Senha de App.',
+      'info'
+    );
   }
 
   // Google Disconnect
@@ -2423,7 +2356,7 @@ export default function SuperAdminPortal({
     );
   }
 
-  // Solicita envio real do e-mail de reposição pelo Firebase Authentication (Backend)
+  // Solicita envio real do e-mail de reposição pelo autenticação do SGE (Backend)
   async function handleRequestOtp() {
     if (!selectedTenantForPasswordReset) return;
     if (!newPassword || !confirmPassword) {
@@ -2450,7 +2383,7 @@ export default function SuperAdminPortal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Não foi possível enviar o e-mail de reposição pelo Firebase.');
+        throw new Error(data.error || 'Não foi possível enviar o e-mail de reposição pelo SGE.');
       }
 
       setGeneratedOtp('firebase_oob');
@@ -2458,21 +2391,21 @@ export default function SuperAdminPortal({
       setIsOtpRequested(true);
       setOtpCode('');
 
-      setOtpMessage(data.message || "E-mail de reposição enviado pelo Firebase Authentication para o e-mail do administrador.");
+      setOtpMessage(data.message || "E-mail de reposição enviado pelo autenticação do SGE para o e-mail do administrador.");
       setShowVerificationPopup(true);
       setTimeout(() => {
         setShowVerificationPopup(false);
       }, 6000);
 
       await auditLog(
-        "Solicitar Reposição Firebase",
+        "Solicitar Reposição",
         "Tenant",
         selectedTenantForPasswordReset.id,
-        `Solicitação de reposição de palavra-passe via Firebase Authentication enviada para ${adminEmail}.`
+        `Solicitação de reposição de palavra-passe via autenticação do SGE enviada para ${adminEmail}.`
       );
     } catch (err: any) {
       console.error("Error requesting Firebase password reset:", err);
-      alert(err?.message || "Erro ao solicitar reposição de senha via Firebase.");
+      alert(err?.message || "Erro ao solicitar reposição de senha via SGE.");
     } finally {
       setLoading(false);
     }
@@ -2482,7 +2415,7 @@ export default function SuperAdminPortal({
   async function handleValidatePasswordChange() {
     if (!selectedTenantForPasswordReset) return;
     if (!isOtpRequested) {
-      alert("Solicite primeiro o envio do e-mail de reposição via Firebase.");
+      alert("Solicite primeiro o envio do e-mail de reposição via SGE.");
       return;
     }
     const cleanCode = otpCode.trim();
@@ -2514,11 +2447,11 @@ export default function SuperAdminPortal({
         "Alteração de Senha de Admin",
         "Tenant",
         selectedTenantForPasswordReset.id,
-        `Palavra-passe do administrador (${adminResetEmail}) redefinida com sucesso via Firebase Authentication.`
+        `Palavra-passe do administrador (${adminResetEmail}) redefinida com sucesso via autenticação do SGE.`
       );
 
       setIsPasswordChangedSuccessfully(true);
-      alert(data.message || "Senha alterada com sucesso no Firebase Authentication! As credenciais antigas foram invalidadas.");
+      alert(data.message || "Senha alterada com sucesso no autenticação do SGE! As credenciais antigas foram invalidadas.");
 
       setTimeout(() => {
         setIsPasswordResetModalOpen(false);

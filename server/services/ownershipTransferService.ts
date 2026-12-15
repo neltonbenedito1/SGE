@@ -15,13 +15,11 @@
  */
 
 import crypto from 'crypto';
-import { getAuth } from 'firebase-admin/auth';
-import { FieldValue } from 'firebase-admin/firestore';
-import { getFirebaseAdminInstance, getFirestoreInstance } from '../middleware/auth';
-import { setUserCustomClaims } from '../security/claims';
+import { FieldValue } from '../db/store';
+import { getFirestoreInstance } from '../middleware/auth';
 import { recordAuditLog } from '../security/audit';
 import { logSecurityEvent } from '../security/logger';
-import { serverSessions, hashPasswordPBKDF2 } from '../security/authManager';
+import { serverSessions, hashPasswordPBKDF2, revokeUserSessions } from '../security/authManager';
 import { TransferOwnershipSchema } from '../../src/shared/schemas';
 
 export type TransferState =
@@ -80,14 +78,21 @@ export async function executeOwnershipTransfer(params: {
     throw new Error('O novo administrador deve possuir um e-mail diferente do administrador atual.');
   }
 
+  // Reautenticação obrigatória: a palavra-passe atual do titular tem de estar correta
+  {
+    const { authenticateServerUser } = await import('../security/authManager');
+    const cur = await authenticateServerUser(params.callerEmail, String(params.currentAdminPassword || ''));
+    if (!cur || cur.id !== params.callerUid) {
+      throw new Error('A palavra-passe atual do administrador está incorreta.');
+    }
+  }
+
   // 3. Trava de concorrência
   if (isTransferInProgress) {
     throw new Error('Já existe uma transferência de administração em andamento. Aguarde a conclusão.');
   }
   isTransferInProgress = true;
 
-  const admin = getFirebaseAdminInstance();
-  const auth = getAuth(admin);
   const db = getFirestoreInstance();
 
   const transferId = `transf_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
@@ -114,34 +119,13 @@ export async function executeOwnershipTransfer(params: {
       throw new Error(`O endereço ${newAdminEmail} já está associado a uma conta no sistema.`);
     }
 
-    // 5. ETAPA: Criar nova conta administrativa no Firebase Authentication
-    let userRecord;
-    try {
-      userRecord = await auth.createUser({
-        email: newAdminEmail,
-        password: newPassword,
-        displayName: 'Super Administrador (Titular)',
-      });
-      createdNewUid = userRecord.uid;
-    } catch (authErr: any) {
-      if (authErr.code === 'auth/email-already-in-use') {
-        throw new Error('O endereço de e-mail especificado já existe no Firebase Authentication.');
-      }
-      throw new Error(`Falha ao registrar novo superadministrador no Firebase Auth: ${authErr.message}`);
-    }
+    // 5. ETAPA: Identificador da nova conta (credenciais próprias gravadas na transação abaixo)
+    createdNewUid = `superadmin_${crypto.randomBytes(12).toString('hex')}`;
 
     await transferDocRef.update({
       state: 'new_account_created' as TransferState,
       newAdminUid: createdNewUid,
       updatedAt: FieldValue.serverTimestamp(),
-    });
-
-    // 6. Atribuir Custom Claims de SuperAdmin no Firebase Auth
-    await setUserCustomClaims(createdNewUid, {
-      role: 'super_admin',
-      super_admin: true,
-      tenant_id: 'super-admin',
-      must_reset_password: false,
     });
 
     // 7. ETAPA: Transação atômica para transferir titularidade no Firestore
@@ -225,34 +209,14 @@ export async function executeOwnershipTransfer(params: {
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    // 8. ETAPA: Invalidar imediatamente sessões e tokens do antigo superadmin
-    try {
-      await auth.revokeRefreshTokens(params.callerUid);
-    } catch (revokeErr) {
-      logSecurityEvent('WARN', 'old_superadmin_revoke_refresh_tokens_note', { error: String(revokeErr) });
-    }
+    // 8. ETAPA: Invalidar imediatamente sessões do antigo superadmin
+    await revokeUserSessions(params.callerUid).catch(() => {});
 
     // Invalidação em memória de todas as sessões do antigo superadmin
     for (const [sId, sess] of serverSessions.entries()) {
       if (sess.userId === params.callerUid || sess.email.toLowerCase() === params.callerEmail.toLowerCase()) {
         serverSessions.delete(sId);
       }
-    }
-
-    // 9. ETAPA: Eliminar conta antiga do Firebase Auth com segurança se for conta exclusiva de superadmin
-    try {
-      await auth.deleteUser(params.callerUid);
-      logSecurityEvent('SECURITY', 'old_superadmin_firebase_auth_deleted', { oldUid: params.callerUid });
-    } catch (delErr: any) {
-      logSecurityEvent('WARN', 'old_superadmin_firebase_auth_delete_note', { error: delErr.message });
-      // Se não for possível deletar imediatamente, garante que os claims foram revogados
-      try {
-        await setUserCustomClaims(params.callerUid, {
-          role: 'revoked',
-          super_admin: false,
-          tenant_id: 'revoked',
-        });
-      } catch {}
     }
 
     // 10. Concluir máquina de estados
@@ -298,20 +262,7 @@ export async function executeOwnershipTransfer(params: {
       error: error.message,
     });
 
-    // Se falhar DEPOIS de criar o usuário no Firebase Auth, mas ANTES de transferir a posse,
-    // fazer rollback seguro removendo a nova conta para evitar dois superadmins
-    if (createdNewUid) {
-      try {
-        const transferSnap = await transferDocRef.get();
-        const state = transferSnap.data()?.state;
-        if (state === 'new_account_created') {
-          await auth.deleteUser(createdNewUid);
-          logSecurityEvent('SECURITY', 'rollback_deleted_unlinked_new_admin_auth', { createdNewUid });
-        }
-      } catch (rollbackErr) {
-        logSecurityEvent('ERROR', 'rollback_failed', { rollbackErr: String(rollbackErr) });
-      }
-    }
+    // A conta nova só é gravada dentro da transação atómica: se falhou antes, nada a desfazer.
 
     await transferDocRef.update({
       state: 'failed' as TransferState,

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { collection, addDoc, getDocs, doc, updateDoc, deleteDoc, query, orderBy, limit } from 'firebase/firestore';
+import { collection, addDoc, getDocs, doc, updateDoc, deleteDoc, query, orderBy, limit } from '../lib/db';
 import { db } from '../lib/firebase';
 import { isFirestoreQuotaExhausted, markFirestoreQuotaExhausted, isQuotaError } from '../lib/localDb';
 import { LogErro, ErrorSeverity, ErrorStatus, ErrorOrigem } from '../types';

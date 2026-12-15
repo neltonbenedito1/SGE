@@ -82,7 +82,7 @@ export const UserCreateSchema = z.object({
 }).strict();
 
 export const SessionCreateSchema = z.object({
-  idToken: z.string().min(1, 'Firebase ID Token é obrigatório para autenticar a sessão.').max(4096),
+  idToken: z.string().min(1, 'Token de sessão é obrigatório para autenticar a sessão.').max(4096),
 }).strict();
 
 export const LoginSchema = z.object({

@@ -33,7 +33,7 @@ import {
   RefreshCcw,
   Sparkles
 } from "lucide-react";
-import { collection, getDocs, addDoc, doc, updateDoc, deleteDoc, setDoc, query, where } from "firebase/firestore";
+import { collection, getDocs, addDoc, doc, updateDoc, deleteDoc, setDoc, query, where } from "../lib/db";
 import { db } from "../lib/firebase";
 import { 
   syncStripePlans, 

@@ -8,9 +8,12 @@
 
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import firebaseConfig from '../firebase-applet-config.json';
+import type { WebEnv } from './worker/webAuth';
+import { registerWebAuthRoutes, authenticateWebUser, ensureInitialSuperAdminWeb } from './worker/webAuth';
+import { bindDb, fsGetDoc, fsSetDoc, fsPatchDoc, fsDeleteDoc, fsQueryWhereEq } from './worker/data';
+import { randomHex as randomHexWeb, sha256Hex as sha256HexWeb, safeCompare as safeCompareStrWeb } from './worker/webCrypto';
 
-export interface Env {
+export interface Env extends WebEnv {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   SMTP_HOST?: string;
   SMTP_PORT?: string;
@@ -20,7 +23,6 @@ export interface Env {
   GEMINI_API_KEY?: string;
   QR_SIGNING_SECRET?: string;
   MOBILE_SYNC_API_URL?: string;
-  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -55,405 +57,6 @@ app.onError((err, c) => {
     timestamp: new Date().toISOString(),
   }, 500);
 });
-
-const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
-
-function fromFirestoreValue(val: any): any {
-  if (!val || typeof val !== 'object') return null;
-  if ('stringValue' in val) return val.stringValue;
-  if ('integerValue' in val) return Number(val.integerValue);
-  if ('doubleValue' in val) return Number(val.doubleValue);
-  if ('booleanValue' in val) return Boolean(val.booleanValue);
-  if ('nullValue' in val) return null;
-  if ('timestampValue' in val) return val.timestampValue;
-  if ('arrayValue' in val) return Array.isArray(val.arrayValue?.values) ? val.arrayValue.values.map(fromFirestoreValue) : [];
-  if ('mapValue' in val) {
-    const out: Record<string, any> = {};
-    for (const [k, v] of Object.entries(val.mapValue?.fields || {})) {
-      out[k] = fromFirestoreValue(v);
-    }
-    return out;
-  }
-  return null;
-}
-
-function fromFirestoreDoc(docJson: any): Record<string, any> {
-  const name: string = docJson?.name || '';
-  const id = name.split('/').pop() || '';
-  const out: Record<string, any> = { id };
-  for (const [k, v] of Object.entries(docJson?.fields || {})) {
-    out[k] = fromFirestoreValue(v);
-  }
-  return out;
-}
-
-function toFirestoreValue(v: any): any {
-  if (v === null || v === undefined) return { nullValue: null };
-  if (typeof v === 'boolean') return { booleanValue: v };
-  if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
-  if (typeof v === 'string') return { stringValue: v };
-  if (Array.isArray(v)) return { arrayValue: { values: v.map(toFirestoreValue) } };
-  if (typeof v === 'object') {
-    const fields: Record<string, any> = {};
-    for (const [k, val] of Object.entries(v)) {
-      if (val !== undefined) fields[k] = toFirestoreValue(val);
-    }
-    return { mapValue: { fields } };
-  }
-  return { stringValue: String(v) };
-}
-
-async function sha256HexWeb(input: string): Promise<string> {
-  const encoded = new TextEncoder().encode(input);
-  const hashBuf = await crypto.subtle.digest('SHA-256', encoded);
-  return Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-interface ParsedFirebaseServiceAccount {
-  project_id?: string;
-  client_email: string;
-  private_key: string;
-}
-
-const workerGoogleAccessTokenCache = new Map<string, { token: string; expiresAtMs: number }>();
-
-function base64UrlEncodeBytes(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function base64UrlEncodeJson(obj: Record<string, any>): string {
-  return base64UrlEncodeBytes(new TextEncoder().encode(JSON.stringify(obj)));
-}
-
-function pemPkcs8ToArrayBuffer(pem: string): ArrayBuffer {
-  const normalized = String(pem || '')
-    .replace(/\\n/g, '\n')
-    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
-    .replace(/-----END PRIVATE KEY-----/g, '')
-    .replace(/\s+/g, '');
-  if (!normalized) {
-    throw new Error('Chave privada PKCS#8 ausente ou malformada.');
-  }
-  const binary = atob(normalized);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
-
-function parseFirebaseServiceAccount(raw?: string): ParsedFirebaseServiceAccount | null {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = JSON.parse(trimmed);
-    const clientEmail = String(parsed?.client_email || '').trim();
-    const privateKey = String(parsed?.private_key || '').replace(/\\n/g, '\n').trim();
-    if (!clientEmail || !privateKey || !privateKey.includes('PRIVATE KEY')) {
-      return null;
-    }
-    return {
-      project_id: parsed?.project_id ? String(parsed.project_id) : undefined,
-      client_email: clientEmail,
-      private_key: privateKey,
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function signServiceAccountJwtRS256(
-  sa: ParsedFirebaseServiceAccount,
-  payload: Record<string, any>
-): Promise<string> {
-  const keyData = pemPkcs8ToArrayBuffer(sa.private_key);
-  const cryptoKey = await crypto.subtle.importKey(
-    'pkcs8',
-    keyData,
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const headerSegment = base64UrlEncodeJson({ alg: 'RS256', typ: 'JWT' });
-  const payloadSegment = base64UrlEncodeJson(payload);
-  const signingInput = `${headerSegment}.${payloadSegment}`;
-  const signature = await crypto.subtle.sign(
-    'RSASSA-PKCS1-v1_5',
-    cryptoKey,
-    new TextEncoder().encode(signingInput)
-  );
-  return `${signingInput}.${base64UrlEncodeBytes(new Uint8Array(signature))}`;
-}
-
-async function mintFirebaseCustomToken(
-  sa: ParsedFirebaseServiceAccount,
-  uid: string,
-  claims: Record<string, any>
-): Promise<{ customToken: string; expiresIn: number }> {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const expiresIn = 3600;
-  const customToken = await signServiceAccountJwtRS256(sa, {
-    iss: sa.client_email,
-    sub: sa.client_email,
-    aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
-    iat: nowSec,
-    exp: nowSec + expiresIn,
-    uid,
-    claims,
-  });
-  return { customToken, expiresIn };
-}
-
-async function getServiceAccountFirestoreAccessToken(env?: Env): Promise<string | null> {
-  const sa = parseFirebaseServiceAccount(env?.FIREBASE_SERVICE_ACCOUNT_JSON);
-  if (!sa) return null;
-
-  const cached = workerGoogleAccessTokenCache.get(sa.client_email);
-  if (cached && cached.expiresAtMs > Date.now() + 60_000) {
-    return cached.token;
-  }
-
-  try {
-    const nowSec = Math.floor(Date.now() / 1000);
-    const assertion = await signServiceAccountJwtRS256(sa, {
-      iss: sa.client_email,
-      sub: sa.client_email,
-      scope: 'https://www.googleapis.com/auth/datastore',
-      aud: 'https://oauth2.googleapis.com/token',
-      iat: nowSec,
-      exp: nowSec + 3600,
-    });
-    const res = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion,
-      }).toString(),
-    });
-    if (!res.ok) return null;
-    const data: any = await res.json().catch(() => null);
-    const accessToken = String(data?.access_token || '').trim();
-    if (!accessToken) return null;
-    const expiresInSec = Math.max(120, Number(data?.expires_in || 3600));
-    workerGoogleAccessTokenCache.set(sa.client_email, {
-      token: accessToken,
-      expiresAtMs: Date.now() + expiresInSec * 1000,
-    });
-    return accessToken;
-  } catch {
-    return null;
-  }
-}
-
-async function buildFirestoreHeaders(env?: Env, includeJsonContentType = false): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {};
-  if (includeJsonContentType) {
-    headers['Content-Type'] = 'application/json';
-  }
-  const accessToken = await getServiceAccountFirestoreAccessToken(env);
-  if (accessToken) {
-    headers['Authorization'] = `Bearer ${accessToken}`;
-  }
-  return headers;
-}
-
-async function fsGetDoc(collection: string, docId: string, env?: Env): Promise<Record<string, any> | null> {
-  const headers = await buildFirestoreHeaders(env, false);
-  const res = await fetch(`${FIRESTORE_REST_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`, {
-    headers,
-  });
-  if (!res.ok) return null;
-  const json = await res.json();
-  return fromFirestoreDoc(json);
-}
-
-async function fsSetDoc(collection: string, docId: string, data: Record<string, any>, env?: Env): Promise<boolean> {
-  const fields: Record<string, any> = {};
-  for (const [k, v] of Object.entries(data)) {
-    if (v !== undefined) fields[k] = toFirestoreValue(v);
-  }
-  const headers = await buildFirestoreHeaders(env, true);
-  const res = await fetch(`${FIRESTORE_REST_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`, {
-    method: 'PATCH',
-    headers,
-    body: JSON.stringify({ fields }),
-  });
-  return res.ok;
-}
-
-async function fsPatchDoc(collection: string, docId: string, data: Record<string, any>, env?: Env): Promise<boolean> {
-  const fields: Record<string, any> = {};
-  const maskParams: string[] = [];
-  for (const [k, v] of Object.entries(data)) {
-    if (v !== undefined) {
-      fields[k] = toFirestoreValue(v);
-      maskParams.push(`updateMask.fieldPaths=${encodeURIComponent(k)}`);
-    }
-  }
-  if (maskParams.length === 0) return true;
-  const headers = await buildFirestoreHeaders(env, true);
-  const res = await fetch(
-    `${FIRESTORE_REST_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}?${maskParams.join('&')}`,
-    {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ fields }),
-    }
-  );
-  return res.ok;
-}
-
-async function fsDeleteDoc(collection: string, docId: string, env?: Env): Promise<boolean> {
-  const headers = await buildFirestoreHeaders(env, false);
-  const res = await fetch(`${FIRESTORE_REST_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`, {
-    method: 'DELETE',
-    headers,
-  });
-  return res.ok;
-}
-
-async function fsQueryWhereEq(collection: string, field: string, value: string, limitCount = 200, env?: Env): Promise<Array<Record<string, any>>> {
-  const headers = await buildFirestoreHeaders(env, true);
-  const res = await fetch(`${FIRESTORE_REST_BASE}:runQuery`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: collection }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: field },
-            op: 'EQUAL',
-            value: { stringValue: value },
-          },
-        },
-        limit: limitCount,
-      },
-    }),
-  });
-  if (!res.ok) return [];
-  const rows: any[] = await res.json();
-  return rows.filter((r) => r?.document).map((r) => fromFirestoreDoc(r.document));
-}
-
-function randomHexWeb(byteLength: number): string {
-  const bytes = new Uint8Array(byteLength);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function safeCompareStrWeb(a: string, b: string): boolean {
-  if (!a || !b || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
-async function hashPasswordPBKDF2Web(password: string, salt: string): Promise<string> {
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey('raw', enc.encode(password), { name: 'PBKDF2' }, false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: enc.encode(salt), iterations: 100000, hash: 'SHA-512' },
-    key,
-    64 * 8
-  );
-  return Array.from(new Uint8Array(bits)).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-async function verifyPbkdf2Sha512Web(password: string, salt: string, storedHash: string): Promise<boolean> {
-  if (!password || !salt || !storedHash) return false;
-  try {
-    const computed = await hashPasswordPBKDF2Web(password, salt);
-    return safeCompareStrWeb(computed, storedHash);
-  } catch {
-    return false;
-  }
-}
-
-function extractOobCodeWeb(rawInput: string): string {
-  const trimmed = String(rawInput || '').trim();
-  if (!trimmed) return '';
-  if (trimmed.includes('oobCode=')) {
-    const match = trimmed.match(/[?&]oobCode=([^&\s]+)/);
-    if (match?.[1]) {
-      try {
-        return decodeURIComponent(match[1]).trim();
-      } catch {
-        return match[1].trim();
-      }
-    }
-  }
-  return trimmed;
-}
-
-function validatePasswordPolicyWeb(password: string, email?: string): { valid: boolean; error?: string } {
-  if (!password || password.length < 8) {
-    return { valid: false, error: 'A palavra-passe deve ter pelo menos 8 caracteres.' };
-  }
-  if (!/[A-Z]/.test(password)) {
-    return { valid: false, error: 'A palavra-passe deve incluir pelo menos uma letra maiúscula.' };
-  }
-  if (!/[a-z]/.test(password)) {
-    return { valid: false, error: 'A palavra-passe deve incluir pelo menos uma letra minúscula.' };
-  }
-  if (!/[0-9]/.test(password)) {
-    return { valid: false, error: 'A palavra-passe deve incluir pelo menos um número.' };
-  }
-  if (!/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?~`]/.test(password)) {
-    return { valid: false, error: 'A palavra-passe deve incluir pelo menos um símbolo especial.' };
-  }
-  if (email) {
-    const localPart = email.split('@')[0]?.toLowerCase();
-    if (localPart && localPart.length >= 3 && password.toLowerCase().includes(localPart)) {
-      return { valid: false, error: 'A palavra-passe não deve conter o seu endereço de e-mail.' };
-    }
-  }
-  return { valid: true };
-}
-
-function translateFirebaseErrorWeb(code: string): string {
-  const upper = String(code || '').toUpperCase();
-  if (upper.includes('TOO_MANY_ATTEMPTS_TRY_LATER')) {
-    return 'Demasiadas solicitações seguidas. Aguarde alguns minutos e tente novamente.';
-  }
-  if (upper.includes('EXPIRED_OOB_CODE')) {
-    return 'O código/link de reposição do Firebase expirou. Solicite um novo e-mail.';
-  }
-  if (upper.includes('INVALID_OOB_CODE')) {
-    return 'Código de reposição inválido ou já utilizado. Verifique o e-mail enviado pelo Firebase.';
-  }
-  if (upper.includes('USER_DISABLED')) {
-    return 'Esta conta encontra-se desativada ou suspensa.';
-  }
-  if (upper.includes('WEAK_PASSWORD')) {
-    return 'A palavra-passe não cumpre os requisitos mínimos de segurança.';
-  }
-  if (upper.includes('EMAIL_NOT_FOUND')) {
-    return 'Conta não cadastrada no Firebase Authentication.';
-  }
-  return 'Não foi possível concluir a operação no Firebase Authentication.';
-}
-
-async function identityToolkitCall(endpoint: string, payload: Record<string, any>) {
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:${endpoint}?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }
-  );
-  const data: any = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, data };
-}
 
 const WORKER_DEFAULT_SCOPES = [
   'dashboard:read',
@@ -595,130 +198,7 @@ async function issueWorkerMobileSessionToken(params: {
   };
 }
 
-async function authenticateWorkerUser(email: string, password: string, env?: Env): Promise<{
-  id: string;
-  userDocId?: string | null;
-  email: string;
-  nome: string;
-  role: string;
-  tenant_id: string;
-  escola_id?: string | null;
-  mustChangePassword: boolean;
-} | null> {
-  const cleanEmail = email.trim().toLowerCase();
-  if (!cleanEmail || !password) return null;
-
-  const superMatches = await fsQueryWhereEq('superusers', 'email', cleanEmail, 2, env);
-  if (superMatches.length > 0) {
-    const sData = superMatches[0];
-    let ok = false;
-    if (sData.passwordHash) {
-      ok = await verifyPbkdf2Sha512Web(password, String(sData.salt || 'sysedu_auth_salt_superadmin_sec_2026'), String(sData.passwordHash));
-    }
-    if (!ok) {
-      const idRes = await identityToolkitCall('signInWithPassword', { email: cleanEmail, password, returnSecureToken: true });
-      ok = idRes.ok;
-    }
-    if (!ok) return null;
-    return {
-      id: String(sData.uid || sData.id || 'super_admin_active'),
-      userDocId: null,
-      email: cleanEmail,
-      nome: String(sData.nome || 'Administrador do Sistema'),
-      role: 'super_admin',
-      tenant_id: 'super-admin',
-      mustChangePassword: false,
-    };
-  }
-
-  const userMatches = await fsQueryWhereEq('users', 'email', cleanEmail, 3, env);
-  if (userMatches.length > 0) {
-    const uData = userMatches.find((u) => u.ativo !== false) || userMatches[0];
-    if (uData.ativo === false) return null;
-
-    let ok = false;
-    if (uData.passwordHash && uData.salt) {
-      ok = await verifyPbkdf2Sha512Web(password, String(uData.salt), String(uData.passwordHash));
-    }
-    if (!ok && uData.senha_temporaria && safeCompareStrWeb(password, String(uData.senha_temporaria))) {
-      ok = true;
-    }
-    if (!ok && uData.senha && safeCompareStrWeb(password, String(uData.senha))) {
-      ok = true;
-    }
-    if (!ok) {
-      const idRes = await identityToolkitCall('signInWithPassword', { email: cleanEmail, password, returnSecureToken: true });
-      if (idRes.ok) {
-        ok = true;
-        const newSalt = randomHexWeb(16);
-        const newHash = await hashPasswordPBKDF2Web(password, newSalt);
-        await fsPatchDoc('users', uData.id, {
-          passwordHash: newHash,
-          salt: newSalt,
-          mustChangePassword: false,
-          requer_alteracao_senha: false,
-          passwordLastChangedAt: new Date().toISOString(),
-        }, env).catch(() => {});
-      }
-    }
-
-    if (!ok) return null;
-    return {
-      id: String(uData.uid || uData.id),
-      userDocId: uData.id,
-      email: cleanEmail,
-      nome: String(uData.nome || cleanEmail.split('@')[0]),
-      role: String(uData.tipo || uData.role || 'estudante'),
-      tenant_id: String(uData.tenant_id || uData.tenantId || 'default'),
-      escola_id: uData.escola_id || null,
-      mustChangePassword: Boolean(uData.mustChangePassword || uData.requer_alteracao_senha),
-    };
-  }
-
-  const idRes = await identityToolkitCall('signInWithPassword', { email: cleanEmail, password, returnSecureToken: true });
-  if (!idRes.ok || !idRes.data?.localId) return null;
-
-  const localId = String(idRes.data.localId);
-  const byId = await fsGetDoc('users', localId, env);
-  if (byId) {
-    if (byId.ativo === false) return null;
-    return {
-      id: byId.id,
-      userDocId: byId.id,
-      email: cleanEmail,
-      nome: String(byId.nome || idRes.data.displayName || cleanEmail.split('@')[0]),
-      role: String(byId.tipo || byId.role || 'estudante'),
-      tenant_id: String(byId.tenant_id || byId.tenantId || 'default'),
-      escola_id: byId.escola_id || null,
-      mustChangePassword: Boolean(byId.mustChangePassword || byId.requer_alteracao_senha),
-    };
-  }
-
-  const agentMatches = await fsQueryWhereEq('support_agents', 'email', cleanEmail, 2, env);
-  if (agentMatches.length > 0) {
-    const aData = agentMatches[0];
-    if (aData.estado === 'suspenso' || aData.estado === 'inactivo') return null;
-    return {
-      id: String(aData.uid || aData.id),
-      userDocId: null,
-      email: cleanEmail,
-      nome: String(aData.nome || cleanEmail.split('@')[0]),
-      role: 'suporte',
-      tenant_id: String(aData.tenant_id || 'global'),
-      mustChangePassword: Boolean(aData.must_reset_password),
-    };
-  }
-
-  return {
-    id: localId,
-    userDocId: null,
-    email: cleanEmail,
-    nome: String(idRes.data.displayName || cleanEmail.split('@')[0]),
-    role: 'estudante',
-    tenant_id: 'default',
-    mustChangePassword: false,
-  };
-}
+const authenticateWorkerUser = (email: string, password: string, _env?: Env) => authenticateWebUser(email, password);
 
 async function verifyWorkerMobileToken(rawToken: string, env?: Env) {
   const trimmed = (rawToken || '').trim();
@@ -852,40 +332,38 @@ async function buildWorkerBootstrapPayload(tokenInfo: Record<string, any>, env?:
   };
 }
 
+// Liga o D1 a cada pedido e cria o super admin inicial (se configurado) no arranque do isolate.
+app.use('*', async (c, next) => {
+  const path = new URL(c.req.url).pathname;
+  if (path === '/health' || path === '/ready') return next();
+  if (!bindDb(c.env?.DB)) {
+    return c.json({ ok: false, code: 'db_not_configured', error: 'Binding D1 "DB" não configurado no Worker.' }, 503);
+  }
+  await ensureInitialSuperAdminWeb(c.env);
+  return next();
+});
+
+registerWebAuthRoutes(app, { verifyMobileToken: (raw, env) => verifyWorkerMobileToken(raw, env) });
+
 // Health check endpoints
 app.get('/health', (c) => c.json({ status: 'ok', service: 'SysEdu SGE Worker', timestamp: new Date().toISOString() }));
 app.get('/ready', (c) => c.json({ status: 'ready', timestamp: new Date().toISOString() }));
-
-// Bootstrap status endpoint (prevents 404 on Cloudflare initial landing load)
-app.get('/api/auth/bootstrap/status', (c) => {
-  return c.json({
-    initialized: true,
-    allowsBootstrap: false,
-    source: 'cloudflare-worker',
-  });
-});
 
 // Telemetria centralizada de erros via Cloudflare Worker
 app.post('/api/errors/report', async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    const payload = {
-      fields: toFirestoreValue({
-        origem: String(body?.origem || 'sistema'),
-        severidade: String(body?.severidade || 'erro'),
-        status: 'aberto',
-        modulo: String(body?.modulo || 'Geral').slice(0, 120),
-        acao: String(body?.acao || 'Execução').slice(0, 120),
-        mensagem: String(body?.mensagem || body?.message || 'Erro reportado').slice(0, 1200),
-        tenant_id: String(body?.tenant_id || 'global'),
-        created_at: new Date().toISOString(),
-      }).mapValue.fields,
-    };
-    const fsHeaders = await buildFirestoreHeaders(c.env, true);
-    await fetch(`${FIRESTORE_REST_BASE}/logs_erros`, {
-      method: 'POST',
-      headers: fsHeaders,
-      body: JSON.stringify(payload),
+    const id = `err_${Date.now()}_${randomHexWeb(3)}`;
+    await fsSetDoc('logs_erros', id, {
+      id,
+      origem: String(body?.origem || 'sistema'),
+      severidade: String(body?.severidade || 'erro'),
+      status: 'aberto',
+      modulo: String(body?.modulo || 'Geral').slice(0, 120),
+      acao: String(body?.acao || 'Execução').slice(0, 120),
+      mensagem: String(body?.mensagem || body?.message || 'Erro reportado').slice(0, 1200),
+      tenant_id: String(body?.tenant_id || 'global'),
+      created_at: new Date().toISOString(),
     }).catch(() => {});
     return c.json({ ok: true }, 201);
   } catch {
@@ -901,18 +379,9 @@ app.get('/api/mobile/sync/config', (c) => {
     platform: 'cloudflare-workers',
     apiBaseUrl: c.env?.MOBILE_SYNC_API_URL || origin,
     workerOrigin: origin,
-    firebase: {
-      projectId: firebaseConfig.projectId,
-      appId: firebaseConfig.appId,
-      authDomain: firebaseConfig.authDomain,
-      firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
-      storageBucket: firebaseConfig.storageBucket,
-      messagingSenderId: firebaseConfig.messagingSenderId,
-      oAuthClientId: firebaseConfig.oAuthClientId,
-    },
     sync: {
-      mode: 'bidirectional-realtime',
-      realtimeTransport: 'firestore-snapshot-listeners',
+      mode: 'polling-delta',
+      realtimeTransport: 'polling-delta',
       offlineQueueStrategy: 'outbox-idempotent-upsert',
       conflictPolicy: {
         pautas: 'server-timestamp-guard',
@@ -1031,61 +500,6 @@ app.post('/api/mobile/auth/token-login', async (c) => {
   }
 });
 
-app.post('/api/mobile/auth/firebase-token', async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const authHeader = c.req.header('Authorization') || '';
-    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const rawToken = String(c.req.header('x-mobile-token') || bearer || body?.token || '').trim();
-
-    if (!rawToken) {
-      return c.json({ ok: false, code: 'missing_token', error: 'Token de acesso mobile obrigatório.' }, 400);
-    }
-
-    const sa = parseFirebaseServiceAccount(c.env?.FIREBASE_SERVICE_ACCOUNT_JSON);
-    if (!sa) {
-      return c.json({
-        ok: false,
-        code: 'firebase_not_configured',
-        error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no Cloudflare Worker.',
-      }, 501);
-    }
-
-    const tokenInfo = await verifyWorkerMobileToken(rawToken, c.env);
-    if (!tokenInfo) {
-      return c.json({
-        ok: false,
-        code: 'invalid_mobile_token',
-        error: 'Token de acesso inválido, revogado ou expirado.',
-      }, 401);
-    }
-
-    const uid = String(tokenInfo.user_id || '').trim();
-    const role = String(tokenInfo.role || 'estudante');
-    const tenantId = String(tokenInfo.tenant_id || 'default');
-    const claims: Record<string, any> = {
-      tenant_id: tenantId,
-      role,
-      tipo: role,
-      mobile: true,
-    };
-    if (tokenInfo.escola_id) {
-      claims.escola_id = String(tokenInfo.escola_id);
-    }
-
-    const { customToken, expiresIn } = await mintFirebaseCustomToken(sa, uid, claims);
-    return c.json({
-      ok: true,
-      customToken,
-      expiresIn,
-      uid,
-      claims,
-    });
-  } catch (err: any) {
-    return c.json({ ok: false, error: err?.message || 'Erro ao gerar custom token Firebase.' }, 500);
-  }
-});
-
 app.get('/api/mobile/me/bootstrap', async (c) => {
   const authHeader = c.req.header('Authorization') || '';
   const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -1121,8 +535,6 @@ app.post('/api/mobile/sync/handshake', async (c) => {
     tenantId: tokenInfo?.tenant_id || body?.tenantId || null,
     lastSyncWatermark: body?.lastSyncWatermark || null,
     serverTimestamp: new Date().toISOString(),
-    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
-    projectId: firebaseConfig.projectId,
   });
 });
 
@@ -1268,74 +680,6 @@ app.post('/api/mobile/sync/push', async (c) => {
   }
 });
 
-// Session verification
-app.get('/api/auth/session/verify', (c) => {
-  const authHeader = c.req.header('Authorization');
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return c.json({ authenticated: false, error: 'Token não fornecido' }, 401);
-  }
-  return c.json({ authenticated: true, status: 'active' });
-});
-
-// Session creation + auto-emissão de token mobile quando solicitado por cliente mobile
-app.post('/api/auth/session/create', async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const idToken = String(body?.idToken || '').trim();
-    if (!idToken) {
-      return c.json({ error: 'Token de autenticação Firebase (idToken) obrigatório.' }, 400);
-    }
-
-    const lookupRes = await identityToolkitCall('lookup', { idToken });
-    const fbUser = lookupRes.data?.users?.[0];
-    if (!lookupRes.ok || !fbUser) {
-      return c.json({ error: 'Token Firebase inválido ou expirado.' }, 401);
-    }
-
-    const cleanEmail = String(fbUser.email || '').trim().toLowerCase();
-    const uid = String(fbUser.localId || '');
-    const userDoc = (uid ? await fsGetDoc('users', uid, c.env) : null) || (cleanEmail ? (await fsQueryWhereEq('users', 'email', cleanEmail, 1, c.env))[0] : null);
-    const superMatches = cleanEmail ? await fsQueryWhereEq('superusers', 'email', cleanEmail, 1, c.env) : [];
-    const role = superMatches.length > 0 ? 'super_admin' : String(userDoc?.tipo || userDoc?.role || 'estudante');
-    const tenantId = superMatches.length > 0 ? 'super-admin' : String(userDoc?.tenant_id || userDoc?.tenantId || 'default');
-    const nome = String(userDoc?.nome || fbUser.displayName || cleanEmail.split('@')[0]);
-
-    const platform = String(c.req.header('x-app-platform') || body?.platform || '').toLowerCase();
-    const wantsMobileToken = body?.includeMobileToken === true || ['android', 'ios', 'mobile', 'flutter', 'react-native'].includes(platform);
-
-    let mobileTokenPayload: Record<string, any> = {};
-    if (wantsMobileToken) {
-      const issued = await issueWorkerMobileSessionToken({
-        userId: String(userDoc?.uid || userDoc?.id || uid),
-        email: cleanEmail,
-        nome,
-        role,
-        tenantId,
-        escolaId: userDoc?.escola_id || null,
-        platform: platform || 'android',
-        userDocId: userDoc?.id || null,
-        env: c.env,
-      });
-      mobileTokenPayload = {
-        mobileToken: issued.token,
-        token: issued.token,
-        tokenId: issued.tokenId,
-        tokenHint: issued.tokenHint,
-        tokenInfo: issued.record,
-      };
-    }
-
-    return c.json({
-      success: true,
-      sessionId: `wsess_${randomHexWeb(16)}`,
-      session: { userId: uid, role, tenantId, email: cleanEmail, inactivityTimeoutMinutes: 30 },
-      ...mobileTokenPayload,
-    });
-  } catch (err: any) {
-    return c.json({ error: err?.message || 'Payload inválido' }, 400);
-  }
-});
-
 // Send email endpoint (usa servidor padrão ativo "noreplay" com identificador "SysEdu")
 app.post('/api/send-email', async (c) => {
   try {
@@ -1419,158 +763,6 @@ app.post('/api/upload/validate-file', async (c) => {
     return c.json({ valid: true });
   } catch {
     return c.json({ error: 'Dados inválidos' }, 400);
-  }
-});
-
-// Forgot Password endpoints using real Firebase Authentication Identity Toolkit (backend)
-app.post('/api/auth/forgot-password/request-otp', async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const cleanEmail = String(body?.email || '').trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return c.json({ error: 'Por favor, introduza um endereço de e-mail institucional válido.' }, 400);
-    }
-
-    const [users, superusers, agents, docentes] = await Promise.all([
-      fsQueryWhereEq('users', 'email', cleanEmail, 3, c.env),
-      fsQueryWhereEq('superusers', 'email', cleanEmail, 2, c.env),
-      fsQueryWhereEq('support_agents', 'email', cleanEmail, 2, c.env),
-      fsQueryWhereEq('docentes', 'email', cleanEmail, 2, c.env),
-    ]);
-
-    const allMatches = [...users, ...superusers, ...agents, ...docentes];
-    if (allMatches.length === 0) {
-      return c.json({
-        error: 'Conta não cadastrada no sistema. Apenas contas registadas podem redefinir a palavra-passe.',
-      }, 404);
-    }
-
-    const hasActive = allMatches.some((u) => u.ativo !== false && u.estado !== 'suspenso' && u.estado !== 'inactivo');
-    if (!hasActive) {
-      return c.json({ error: 'Esta conta encontra-se desativada ou suspensa.' }, 403);
-    }
-
-    let sendRes = await identityToolkitCall('sendOobCode', {
-      requestType: 'PASSWORD_RESET',
-      email: cleanEmail,
-    });
-
-    const errMsg = String(sendRes.data?.error?.message || '');
-    if (!sendRes.ok && errMsg.includes('EMAIL_NOT_FOUND')) {
-      const randomPass = `Syse_${randomHexWeb(14)}!A1`;
-      await identityToolkitCall('signUp', {
-        email: cleanEmail,
-        password: randomPass,
-        returnSecureToken: false,
-      }).catch(() => null);
-      sendRes = await identityToolkitCall('sendOobCode', {
-        requestType: 'PASSWORD_RESET',
-        email: cleanEmail,
-      });
-    }
-
-    if (!sendRes.ok) {
-      const code = String(sendRes.data?.error?.message || '');
-      return c.json({ error: translateFirebaseErrorWeb(code) }, code.includes('TOO_MANY_ATTEMPTS') ? 429 : 400);
-    }
-
-    return c.json({
-      success: true,
-      server: 'firebase_auth',
-      identifier: 'SysEdu',
-      firebaseEmailSent: true,
-      emailSent: true,
-      message: 'E-mail de reposição enviado pelo Firebase Authentication para o seu endereço institucional. Abra o link recebido ou cole o código (oobCode) abaixo.',
-    });
-  } catch (err: any) {
-    return c.json({ error: err?.message || 'Erro ao solicitar reposição via Firebase Authentication.' }, 500);
-  }
-});
-
-app.post('/api/auth/forgot-password/verify-and-reset', async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const rawEmail = String(body?.email || '').trim().toLowerCase();
-    const rawCode = extractOobCodeWeb(String(body?.oobCode || body?.code || body?.otp || ''));
-    const newPassword = String(body?.newPassword || '');
-    const confirmPassword = String(body?.confirmPassword || '');
-
-    if (!rawCode || !newPassword) {
-      return c.json({ error: 'Código/link de reposição do Firebase e nova palavra-passe são obrigatórios.' }, 400);
-    }
-    if (newPassword !== confirmPassword) {
-      return c.json({ error: 'A confirmação da nova palavra-passe não coincide.' }, 400);
-    }
-
-    const policy = validatePasswordPolicyWeb(newPassword, rawEmail || undefined);
-    if (!policy.valid) {
-      return c.json({ error: policy.error }, 400);
-    }
-
-    if (/^\d{6}$/.test(rawCode)) {
-      return c.json({
-        error: 'Utilize o link ou código (oobCode) enviado pelo e-mail oficial do Firebase Authentication.',
-      }, 400);
-    }
-
-    const resetRes = await identityToolkitCall('resetPassword', {
-      oobCode: rawCode,
-      newPassword,
-    });
-
-    if (!resetRes.ok || !resetRes.data?.email) {
-      const code = String(resetRes.data?.error?.message || '');
-      return c.json({ error: translateFirebaseErrorWeb(code) }, 400);
-    }
-
-    const verifiedEmail = String(resetRes.data.email).trim().toLowerCase();
-    if (rawEmail && rawEmail !== verifiedEmail) {
-      return c.json({ error: 'O código de reposição pertence a outro endereço de e-mail.' }, 400);
-    }
-
-    // Sincronizar novo hash PBKDF2-SHA512 no Firestore
-    const salt = randomHexWeb(16);
-    const passwordHash = await hashPasswordPBKDF2Web(newPassword, salt);
-    const nowIso = new Date().toISOString();
-    const [users, superusers, agents] = await Promise.all([
-      fsQueryWhereEq('users', 'email', verifiedEmail, 5, c.env),
-      fsQueryWhereEq('superusers', 'email', verifiedEmail, 3, c.env),
-      fsQueryWhereEq('support_agents', 'email', verifiedEmail, 3, c.env),
-    ]);
-
-    await Promise.all([
-      ...users.map((u) =>
-        fsPatchDoc('users', u.id, {
-          passwordHash,
-          salt,
-          mustChangePassword: false,
-          requer_alteracao_senha: false,
-          passwordLastChangedAt: nowIso,
-          updated_at: nowIso,
-        }, c.env)
-      ),
-      ...superusers.map((s) =>
-        fsPatchDoc('superusers', s.id, {
-          passwordHash,
-          salt,
-          updated_at: nowIso,
-        }, c.env)
-      ),
-      ...agents.map((a) =>
-        fsPatchDoc('support_agents', a.id, {
-          must_reset_password: false,
-          updated_at: nowIso,
-        }, c.env)
-      ),
-    ]);
-
-    return c.json({
-      success: true,
-      email: verifiedEmail,
-      message: 'Palavra-passe redefinida com sucesso no Firebase Authentication. Já pode iniciar sessão.',
-    });
-  } catch (err: any) {
-    return c.json({ error: err?.message || 'Erro ao redefinir a palavra-passe.' }, 500);
   }
 });
 

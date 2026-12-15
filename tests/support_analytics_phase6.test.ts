@@ -106,7 +106,6 @@ let teamMod: typeof import('../server/services/supportTeamService');
 let faqMod: typeof import('../server/services/faqService');
 
 const prevUseAdmin = process.env.USE_ADMIN_FIRESTORE;
-const prevSvcJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 
 const superActor = {
   uid: 'super_uid_1',
@@ -120,24 +119,11 @@ describe('Fase 6: Analytics de Suporte, Métricas Reais, Isolamento Multi-Tenant
   beforeAll(async () => {
     vi.resetModules();
     process.env.USE_ADMIN_FIRESTORE = 'true';
-    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '{}';
-
-    vi.doMock('firebase-admin/app', () => ({
-      getApps: () => [{ name: '[DEFAULT]' }],
-      initializeApp: () => ({ name: '[DEFAULT]' }),
-    }));
-    vi.doMock('firebase-admin/auth', () => ({
-      getAuth: () => ({
-        verifyIdToken: vi.fn(),
-        getUserByEmail: vi.fn(),
-        createUser: vi.fn(),
-        updateUser: vi.fn(),
-        setCustomUserClaims: vi.fn(),
-        revokeRefreshTokens: vi.fn(),
-      }),
-    }));
-    vi.doMock('firebase-admin/firestore', () => ({
-      getFirestore: () => ({
+    vi.doMock('../server/db/store', () => ({
+      FieldValue: { serverTimestamp: () => new Date().toISOString(), delete: () => undefined, increment: (n: number) => n },
+      setStoreDriver: () => {},
+      getStoreDriver: () => ({}),
+      firestore: ({
         collection: (col: string) => makeQuery(col),
         batch: () => {
           const ops: Array<() => Promise<void>> = [];
@@ -162,16 +148,12 @@ describe('Fase 6: Analytics de Suporte, Métricas Reais, Isolamento Multi-Tenant
   });
 
   afterAll(() => {
-    vi.doUnmock('firebase-admin/app');
-    vi.doUnmock('firebase-admin/auth');
-    vi.doUnmock('firebase-admin/firestore');
+    vi.doUnmock('../server/db/store');
     vi.doUnmock('../server/security/audit');
     vi.resetModules();
 
     if (prevUseAdmin === undefined) delete process.env.USE_ADMIN_FIRESTORE;
     else process.env.USE_ADMIN_FIRESTORE = prevUseAdmin;
-    if (prevSvcJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-    else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSvcJson;
   });
 
   beforeEach(() => {

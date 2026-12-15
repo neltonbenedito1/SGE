@@ -7,7 +7,7 @@
  * Documento principal: `/tenant_analytics/{tenantId}`
  */
 
-import { doc, getDoc, increment, setDoc } from 'firebase/firestore';
+import { doc, getDoc, increment, setDoc } from './db';
 import { db } from './firebase';
 
 export interface CourseCapacityAggregate {

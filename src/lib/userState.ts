@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { doc, updateDoc, getDoc } from 'firebase/firestore';
+import { doc, updateDoc, getDoc } from './db';
 import { db } from './firebase';
 import { getCookie, saveSettingIfAllowed } from './cookies';
 

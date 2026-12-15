@@ -85,7 +85,6 @@ function makeQuery(
 
 const mockRecordAuditLog = vi.fn().mockResolvedValue(undefined);
 const prevUseAdmin = process.env.USE_ADMIN_FIRESTORE;
-const prevSvcJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 
 let faqMod: typeof import('../server/services/faqService');
 let seedMod: typeof import('../server/services/faqSeedService');
@@ -94,19 +93,12 @@ describe('Catálogo FAQ & Artigos dos Módulos Tenant', () => {
   beforeAll(async () => {
     vi.resetModules();
     process.env.USE_ADMIN_FIRESTORE = 'true';
-    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '{}';
 
-    vi.doMock('firebase-admin/app', () => ({
-      getApps: () => [{ name: 'mock-admin-app' }],
-      initializeApp: () => ({ name: 'mock-admin-app' }),
-    }));
-
-    vi.doMock('firebase-admin/auth', () => ({
-      getAuth: () => ({ verifyIdToken: vi.fn() }),
-    }));
-
-    vi.doMock('firebase-admin/firestore', () => ({
-      getFirestore: () => ({
+    vi.doMock('../server/db/store', () => ({
+      FieldValue: { serverTimestamp: () => new Date().toISOString(), delete: () => undefined, increment: (n: number) => n },
+      setStoreDriver: () => {},
+      getStoreDriver: () => ({}),
+      firestore: ({
         collection: (col: string) => makeQuery(col),
       }),
     }));
@@ -120,16 +112,12 @@ describe('Catálogo FAQ & Artigos dos Módulos Tenant', () => {
   });
 
   afterAll(() => {
-    vi.doUnmock('firebase-admin/app');
-    vi.doUnmock('firebase-admin/auth');
-    vi.doUnmock('firebase-admin/firestore');
+    vi.doUnmock('../server/db/store');
     vi.doUnmock('../server/security/audit');
     vi.resetModules();
 
     if (prevUseAdmin === undefined) delete process.env.USE_ADMIN_FIRESTORE;
     else process.env.USE_ADMIN_FIRESTORE = prevUseAdmin;
-    if (prevSvcJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-    else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSvcJson;
   });
 
   beforeEach(() => {

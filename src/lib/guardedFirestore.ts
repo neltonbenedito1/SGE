@@ -21,7 +21,7 @@ import {
   WriteBatch,
   UpdateData,
   FieldPath,
-} from 'firebase/firestore';
+} from './db';
 import { assertWriteAllowed } from './expiredLock';
 
 export function addDoc<AppModelType, DbModelType extends DocumentData>(

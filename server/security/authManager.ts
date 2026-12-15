@@ -4,16 +4,12 @@
  *
  * Gerenciador de Autenticação Segura & Sessões Stateless/Distribuídas (SysEdu — Fase 5)
  * - Validação com PBKDF2-SHA512 (100.000 iterações) e comparação em tempo constante
- * - Tokens de sessão assinados via HMAC-SHA256 (`st1.<payload>.<sig>`) + espelho em Firestore (`server_sessions`)
+ * - Tokens de sessão assinados via HMAC-SHA256 (`st1.<payload>.<sig>`) + espelho em D1 (`server_sessions`)
  * - Revogação global distribuída (`user_revocations`) para permitir auto-scaling horizontal sem sticky sessions
- * - Circuit Breaker e Timeout estrito para chamadas REST ao Firebase Identity Toolkit
  */
 
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import { getFirestoreInstance } from '../middleware/auth';
-import { firebaseAuthRestBreaker } from '../services/circuitBreaker';
 
 export interface AuthenticatedUserProfile {
   id: string;
@@ -47,11 +43,13 @@ export const SESSION_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const L1_SESSION_TTL_MS = 15 * 1000;
 const ACTIVITY_PERSIST_THROTTLE_MS = 60 * 1000;
 
-const SESSION_SECRET =
-  process.env.SESSION_SIGNING_SECRET ||
-  process.env.QR_SIGNING_SECRET ||
-  process.env.AUTH_SALT ||
-  'sysedu_cluster_stateless_session_key_v1_2026';
+const SESSION_SECRET_FROM_ENV =
+  process.env.SESSION_SIGNING_SECRET || process.env.QR_SIGNING_SECRET || process.env.AUTH_SALT || '';
+if (!SESSION_SECRET_FROM_ENV && process.env.NODE_ENV === 'production') {
+  // Com o segredo por omissão (público no repositório) qualquer pessoa poderia forjar tokens de sessão.
+  throw new Error('SESSION_SIGNING_SECRET é obrigatório em produção (mínimo 32 caracteres).');
+}
+const SESSION_SECRET = SESSION_SECRET_FROM_ENV || 'sysedu_cluster_stateless_session_key_v1_2026';
 
 // Cache L1 curta apenas para aceleração (nunca fonte exclusiva da verdade)
 interface CachedSessionEntry {
@@ -475,42 +473,6 @@ export function verifyPasswordHash(password: string, salt: string, expectedHash:
 
 const SUPERADMIN_SALT = process.env.AUTH_SALT || 'sysedu_auth_salt_superadmin_sec_2026';
 
-async function verifyPasswordViaIdentityToolkit(
-  apiKey: string,
-  email: string,
-  password: string
-): Promise<{ ok: boolean; data?: any }> {
-  return firebaseAuthRestBreaker.execute(
-    async () => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 7500);
-      try {
-        const res = await fetch(
-          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${apiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email, password, returnSecureToken: true }),
-            signal: controller.signal,
-          }
-        );
-        if (!res.ok) {
-          // 400 invalid credentials não deve abrir o circuit breaker; só 5xx/network abrem
-          if (res.status >= 500) {
-            throw new Error(`IdentityToolkit HTTP ${res.status}`);
-          }
-          return { ok: false };
-        }
-        const data = await res.json();
-        return { ok: true, data };
-      } finally {
-        clearTimeout(timer);
-      }
-    },
-    () => ({ ok: false })
-  );
-}
-
 /**
  * Autentica o usuário a nível do servidor com rigor criptográfico
  */
@@ -563,24 +525,6 @@ export async function authenticateServerUser(
       passwordMatches = verifyPasswordHash(password, superData.salt || SUPERADMIN_SALT, superData.passwordHash);
     }
 
-    if (!passwordMatches) {
-      try {
-        const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-        if (fs.existsSync(cfgPath)) {
-          const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-          const apiKey = process.env.FIREBASE_API_KEY || cfg.apiKey;
-          if (apiKey) {
-            const authRes = await verifyPasswordViaIdentityToolkit(apiKey, cleanEmail, password);
-            if (authRes.ok) {
-              passwordMatches = true;
-            }
-          }
-        }
-      } catch {
-        // non-fatal
-      }
-    }
-
     if (passwordMatches) {
       return {
         id: superData?.uid || superusersSnapDocsId || 'super_admin_active',
@@ -622,41 +566,6 @@ export async function authenticateServerUser(
         }
       }
 
-      if (!passwordMatches) {
-        try {
-          const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-          if (fs.existsSync(cfgPath)) {
-            const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-            const apiKey = process.env.FIREBASE_API_KEY || cfg.apiKey;
-            if (apiKey) {
-              const authRes = await verifyPasswordViaIdentityToolkit(apiKey, cleanEmail, password);
-              if (authRes.ok) {
-                passwordMatches = true;
-                // Reconcilia hash local após reposição via link do Firebase Authentication
-                try {
-                  const newSalt = crypto.randomBytes(16).toString('hex');
-                  const newHash = hashPasswordPBKDF2(password, newSalt);
-                  await db.collection('users').doc(userDoc.id).set(
-                    {
-                      passwordHash: newHash,
-                      salt: newSalt,
-                      mustChangePassword: false,
-                      requer_alteracao_senha: false,
-                      passwordLastChangedAt: new Date().toISOString(),
-                    },
-                    { merge: true }
-                  );
-                } catch {
-                  // non-fatal
-                }
-              }
-            }
-          }
-        } catch {
-          // non-fatal
-        }
-      }
-
       if (passwordMatches) {
         const role = data.tipo || data.role || 'estudante';
         const tenant_id = data.tenant_id || data.tenantId || 'default';
@@ -677,76 +586,6 @@ export async function authenticateServerUser(
     }
   } catch (err) {
     console.warn('[authenticateServerUser] Consulta Firestore:', err);
-  }
-
-  try {
-    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      const apiKey = process.env.FIREBASE_API_KEY || cfg.apiKey;
-      if (apiKey) {
-        const authRes = await verifyPasswordViaIdentityToolkit(apiKey, cleanEmail, password);
-        if (authRes.ok && authRes.data) {
-          const authData = authRes.data;
-          let isSuper = false;
-          let resolvedRole = 'admin';
-          let resolvedTenant = 'default';
-          let resolvedNome = authData.displayName || cleanEmail.split('@')[0];
-          let resolvedId = authData.localId || 'user_' + Date.now();
-          let mustReset = false;
-
-          try {
-            const superSnap = await db.collection('superusers').where('email', '==', cleanEmail).limit(1).get();
-            if (!superSnap.empty) isSuper = true;
-            const ownDoc = await db.collection('system_config').doc('ownership').get();
-            if (ownDoc.exists && ownDoc.data()?.currentOwnerEmail?.toLowerCase() === cleanEmail) {
-              isSuper = true;
-            }
-            if (authData.localId) {
-              const uDoc = await db.collection('users').doc(authData.localId).get();
-              if (uDoc.exists) {
-                const uData = uDoc.data() || {};
-                if (uData.ativo === false) return null;
-                resolvedId = uDoc.id;
-                resolvedNome = uData.nome || resolvedNome;
-                resolvedRole = uData.tipo || uData.role || resolvedRole;
-                resolvedTenant = uData.tenant_id || uData.tenantId || resolvedTenant;
-                mustReset = Boolean(uData.mustChangePassword || uData.requer_alteracao_senha);
-                if (resolvedRole === 'super_admin' || resolvedRole === 'superadmin') {
-                  isSuper = true;
-                }
-              }
-            }
-            if (!isSuper && resolvedRole === 'admin' && resolvedTenant === 'default') {
-              const agentSnap = await db.collection('support_agents').where('email', '==', cleanEmail).limit(1).get();
-              if (!agentSnap.empty) {
-                const aData = agentSnap.docs[0].data() || {};
-                if (aData.estado === 'suspenso' || aData.estado === 'inactivo') return null;
-                resolvedId = aData.uid || agentSnap.docs[0].id;
-                resolvedNome = aData.nome || resolvedNome;
-                resolvedRole = 'suporte';
-                resolvedTenant = aData.tenant_id || 'global';
-                mustReset = Boolean(aData.must_reset_password);
-              }
-            }
-          } catch {
-            // non-fatal
-          }
-          return {
-            id: resolvedId,
-            email: cleanEmail,
-            nome: resolvedNome,
-            role: isSuper ? 'super_admin' : resolvedRole,
-            tipo: isSuper ? 'super_admin' : resolvedRole,
-            tenant_id: isSuper ? 'super-admin' : resolvedTenant,
-            ativo: true,
-            mustChangePassword: mustReset,
-          };
-        }
-      }
-    }
-  } catch {
-    // Non-fatal
   }
 
   return null;

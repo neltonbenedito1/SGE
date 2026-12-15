@@ -4,7 +4,7 @@ vi.mock('../src/lib/firebase', () => ({
   db: {},
 }));
 
-vi.mock('firebase/firestore', () => ({
+vi.mock('../src/lib/db', () => ({
   collection: vi.fn(),
   doc: vi.fn(),
   getDocs: vi.fn(),

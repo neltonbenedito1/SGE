@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, updateDoc } from '../lib/db';
 import { db, auth } from '../lib/firebase';
 import { SessionStateService } from '../lib/userState';
 import { getUserSessionCookie } from '../lib/cookies';

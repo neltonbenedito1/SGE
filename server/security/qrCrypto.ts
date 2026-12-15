@@ -4,8 +4,8 @@
  */
 
 import crypto from 'crypto';
-import { FieldValue } from 'firebase-admin/firestore';
-import { getFirebaseAdminInstance, getFirestoreInstance } from '../middleware/auth';
+import { FieldValue } from '../db/store';
+import { getFirestoreInstance } from '../middleware/auth';
 
 const QR_SECRET = process.env.QR_SIGNING_SECRET || 'sysedu_qr_hmac_secret_key_default_fallback_2026';
 const QR_VALIDITY_WINDOW_MS = 5 * 60 * 1000; // 5 minutes validity

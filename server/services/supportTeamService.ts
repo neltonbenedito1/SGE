@@ -13,10 +13,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { getAuth } from 'firebase-admin/auth';
 import {
   AuthenticatedUser,
-  getFirebaseAdminInstance,
   getFirestoreInstance,
   invalidateAuthResolutionCache,
 } from '../middleware/auth';
@@ -708,91 +706,6 @@ async function provisionOrSyncAuthAccount(params: {
     );
   }
 
-  if (params.password) {
-    // Try Firebase Admin Auth first
-    try {
-      const admin = getFirebaseAdminInstance();
-      const fbAuth = getAuth(admin);
-      if (uid) {
-        try {
-          await fbAuth.updateUser(uid, {
-            email: cleanEmail,
-            displayName: params.nome,
-            password: params.password,
-            disabled: !params.ativo,
-          });
-        } catch {
-          // If uid wasn't in Firebase Auth yet, check by email
-          const existing = await fbAuth.getUserByEmail(cleanEmail).catch(() => null);
-          if (existing) {
-            uid = existing.uid;
-            await fbAuth.updateUser(uid, {
-              displayName: params.nome,
-              password: params.password,
-              disabled: !params.ativo,
-            });
-          } else {
-            const created = await fbAuth.createUser({
-              email: cleanEmail,
-              password: params.password,
-              displayName: params.nome,
-              emailVerified: true,
-              disabled: !params.ativo,
-            });
-            uid = created.uid;
-          }
-        }
-      } else {
-        const existing = await fbAuth.getUserByEmail(cleanEmail).catch(() => null);
-        if (existing) {
-          uid = existing.uid;
-          await fbAuth.updateUser(uid, {
-            displayName: params.nome,
-            password: params.password,
-            disabled: !params.ativo,
-          });
-        } else {
-          const created = await fbAuth.createUser({
-            email: cleanEmail,
-            password: params.password,
-            displayName: params.nome,
-            emailVerified: true,
-            disabled: !params.ativo,
-          });
-          uid = created.uid;
-        }
-      }
-    } catch {
-      // Fallback REST signUp on Starter Tier when Admin IAM is unavailable
-      if (!uid) {
-        try {
-          const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-          if (fs.existsSync(cfgPath)) {
-            const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-            if (cfg.apiKey) {
-              const res = await fetch(
-                `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${cfg.apiKey}`,
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    email: cleanEmail,
-                    password: params.password,
-                    returnSecureToken: true,
-                  }),
-                }
-              );
-              const body = await res.json().catch(() => ({}));
-              if (res.ok && body.localId) {
-                uid = body.localId;
-              }
-            }
-          }
-        } catch {}
-      }
-    }
-  }
-
   if (!uid) {
     const existingSupportUser = userDocs.find((u) => {
       const r = String(u.data?.tipo || u.data?.role || '').toLowerCase().trim();
@@ -1378,10 +1291,6 @@ export async function resetSupportAgentCredentials(
 
   if (input.revokeActiveSessions) {
     await revokeUserSessions(uid).catch(() => {});
-    try {
-      const admin = getFirebaseAdminInstance();
-      await getAuth(admin).revokeRefreshTokens(uid);
-    } catch {}
   }
   invalidateAuthResolutionCache(uid);
   invalidateAuthResolutionCache(agentData.email);

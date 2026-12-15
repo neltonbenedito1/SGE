@@ -15,7 +15,7 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import { collection, getDocs, limit, query } from 'firebase/firestore';
+import { collection, getDocs, limit, query } from '../lib/db';
 import { auth, db } from '../lib/firebase';
 import { formatSystemCurrency, useSystemCurrency } from '../lib/currency';
 import { getCurrencyInfo } from '../lib/currency';

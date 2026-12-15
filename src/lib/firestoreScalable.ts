@@ -25,7 +25,7 @@ import {
   where,
   writeBatch,
   DocumentData,
-} from 'firebase/firestore';
+} from './db';
 import { db, auth } from './firebase';
 import { assertWriteAllowed } from './expiredLock';
 

@@ -6,12 +6,7 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import { seedDatabaseIfEmpty, db, auth, registerUserInFirebaseAuth } from './lib/firebase';
-import { 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword,
-  updateProfile,
-  onAuthStateChanged
-} from 'firebase/auth';
+import { signInWithEmailAndPassword, onAuthStateChanged, restoreSession, storeSession, clearStoredSession } from './lib/session';
 import { 
   collection, 
   getDocs, 
@@ -23,7 +18,7 @@ import {
   updateDoc,
   query,
   where
-} from 'firebase/firestore';
+} from './lib/db';
 import { Tenant, Plano, TipoInstituicao } from './types';
 import { INSTITUTION_TYPES, getInstitutionConfig } from './config/institutionTypes';
 import { INSTITUTION_FORM_SCHEMAS } from './config/institutionFormSchemas';
@@ -274,24 +269,9 @@ export default function App() {
     return { isSuperAdmin: false, isRevoked: false };
   };
 
-  // Sync server-side stateless session + CSRF token using Firebase ID Token
-  const syncServerSessionWithIdToken = async (userObj: any) => {
-    try {
-      const idToken = await userObj.getIdToken(true);
-      const sessRes = await fetch('/api/auth/session/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ idToken }),
-      });
-      if (sessRes.ok) {
-        const sessData = await sessRes.json().catch(() => ({}));
-        if (sessData.sessionId) localStorage.setItem('sysedu_session_id', sessData.sessionId);
-        if (sessData.csrfToken) localStorage.setItem('sysedu_csrf_token', sessData.csrfToken);
-      }
-    } catch (e) {
-      console.warn('[Session Sync] Note:', e);
-    }
+  // A sessão (token + CSRF + cookies) é emitida pelo servidor no login; aqui só se repõe o estado local.
+  const syncServerSessionWithIdToken = async (_userObj?: any) => {
+    await restoreSession().catch(() => null);
   };
 
   // Sync session strictly with onAuthStateChanged and Firestore/Claims resolution
@@ -1074,28 +1054,16 @@ export default function App() {
         userCred = await signInWithEmailAndPassword(auth, emailClean, pwdClean);
       } catch (authErr: any) {
         const code = authErr?.code;
+        if (code === 'auth/must-change-password' && authErr?.profile) {
+          // Primeiro acesso com palavra-passe temporária: o servidor validou as credenciais.
+          const p = authErr.profile;
+          setFirstLoginResetUser({ id: p.uid, uid: p.uid, email: p.email, nome: p.nome, tipo: p.role, role: p.role, tenant_id: p.tenant_id });
+          setFirstLoginResetCurrentPassword(pwdClean);
+          setIsLoginModalOpen(false);
+          setLoginLoading(false);
+          return;
+        }
         if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-          // Verificar se é primeiro acesso de utilizador com senha temporária
-          try {
-            const usersRef = collection(db, 'users');
-            const q = query(usersRef, where('email', '==', emailClean));
-            const querySnap = await getDocs(q);
-            let tempUser: any = null;
-            querySnap.forEach((doc) => {
-              const d = doc.data();
-              if (d.ativo !== false && (d.mustChangePassword || d.requer_alteracao_senha) && (d.senha_temporaria === pwdClean || d.senha === pwdClean)) {
-                tempUser = { id: doc.id, ...d };
-              }
-            });
-            if (tempUser) {
-              setFirstLoginResetUser(tempUser);
-              setFirstLoginResetCurrentPassword(pwdClean);
-              setIsLoginModalOpen(false);
-              setLoginLoading(false);
-              return;
-            }
-          } catch {}
-
           setLoginError('Credenciais inválidas. Verifique o seu e-mail e palavra-passe.');
         } else if (code === 'auth/too-many-requests') {
           setLoginError('Conta temporariamente bloqueada devido a demasiadas tentativas falhadas. Tente mais tarde.');
@@ -1379,19 +1347,14 @@ export default function App() {
           }),
         });
         const pwData = await pwRes.json().catch(() => ({}));
-        if (pwData.sessionId) localStorage.setItem('sysedu_session_id', pwData.sessionId);
-        if (pwData.csrfToken) localStorage.setItem('sysedu_csrf_token', pwData.csrfToken);
-      } catch (apiErr) {
-        // Fallback to updating auth and clearing plaintext password in Firestore
-        await setDoc(doc(db, 'users', firstLoginResetUser.id), {
-          requer_alteracao_senha: false,
-          mustChangePassword: false,
-          updated_at: new Date().toISOString()
-        }, { merge: true });
-      }
-
-      if (auth.currentUser) {
-        await syncServerSessionWithIdToken(auth.currentUser);
+        if (!pwRes.ok) {
+          throw new Error(pwData?.error || pwData?.message || 'Falha ao redefinir a palavra-passe.');
+        }
+        storeSession(pwData.sessionId, pwData.csrfToken);
+        await restoreSession();
+      } catch (apiErr: any) {
+        showNotification(apiErr?.message || 'Falha ao redefinir a palavra-passe.', 'erro');
+        return;
       }
 
       const resetRole = firstLoginResetUser.tipo || firstLoginResetUser.role;

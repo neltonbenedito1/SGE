@@ -4,7 +4,7 @@
  * and synchronizes with Firestore in the background. Once successfully synced, temporary records are deleted.
  */
 
-import { doc, setDoc, addDoc, collection, updateDoc } from 'firebase/firestore';
+import { doc, setDoc, addDoc, collection, updateDoc } from './db';
 import { db } from './firebase';
 import { Tenant, Plano, Pagamento, LogAdmin, SmtpConfig, Notificacao } from '../types';
 

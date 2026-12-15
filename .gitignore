@@ -16,3 +16,6 @@ credentials.json
 service-account.json
 .wrangler/
 .dev.vars
+
+# Base de dados local (SQLite/D1 de desenvolvimento)
+.data/
