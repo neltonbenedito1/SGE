@@ -8,6 +8,8 @@ const routes = new Map<string, (c: any) => Promise<any>>();
 const fakeApp: any = {
   get: (p: string, h: any) => routes.set('GET ' + p, h),
   post: (p: string, h: any) => routes.set('POST ' + p, h),
+  put: (p: string, h: any) => routes.set('PUT ' + p, h),
+  delete: (p: string, h: any) => routes.set('DELETE ' + p, h),
 };
 
 async function call(method: string, path: string, body?: any, token?: string) {

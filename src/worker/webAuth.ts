@@ -13,6 +13,7 @@ import { validatePasswordPolicy } from '../shared/passwordPolicy';
 import type { Principal } from '../shared/dbPolicy';
 import { DbEngineError } from '../shared/dbEngine';
 import { AccessError, runCount, runGet, runQuery, runWrites, type D1Like } from './dataService';
+import { ALLOWED_FILE_TYPES, MAX_FILE_BYTES, buildKey, canAccessKey, type R2BucketLike } from './files';
 import { hashPasswordPBKDF2, randomDigits6, randomHex, safeCompare, sha256Hex, verifyPbkdf2 } from './webCrypto';
 import {
   MissingSecretError,
@@ -29,6 +30,7 @@ import {
 
 export interface WebEnv {
   DB?: D1Like;
+  FILES?: R2BucketLike;
   SESSION_SIGNING_SECRET?: string;
   SUPERADMIN_EMAIL?: string;
   SUPERADMIN_PASSWORD?: string;
@@ -683,4 +685,67 @@ export function registerWebAuthRoutes<E extends WebEnv>(app: Hono<{ Bindings: E 
   app.post('/api/db/count', dbHandler(false, (db, p, b) => runCount(db, p, b)));
   app.post('/api/db/get', dbHandler(false, (db, p, b) => runGet(db, p, b)));
   app.post('/api/db/write', dbHandler(true, (db, p, b) => runWrites(db, p, b?.ops)));
+
+  // --- /api/files (R2) ---------------------------------------------------------------------------------------------
+  const fileCaller = async (c: any, mutating: boolean) => {
+    const { session, viaBearer } = await resolveCaller(c);
+    if (!session) return { error: c.json({ ok: false, error: 'Não autenticado.' }, 401) } as const;
+    if (session.must_reset_password) return { error: c.json({ ok: false, error: 'Redefinição de senha obrigatória.' }, 403) } as const;
+    if (mutating && !csrfOk(c, viaBearer)) return { error: c.json({ ok: false, error: 'Falha de validação CSRF.' }, 403) } as const;
+    if (!c.env.FILES) return { error: c.json({ ok: false, error: 'Armazenamento de ficheiros indisponível.' }, 503) } as const;
+    return { p: { role: session.role, tenant_id: session.tenantId, uid: session.userId } } as const;
+  };
+  app.put('/api/files', async (c: any) => {
+    try {
+      const r = await fileCaller(c, true);
+      if ('error' in r) return r.error;
+      const type = String(c.req.header('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!ALLOWED_FILE_TYPES.has(type)) return c.json({ ok: false, error: 'Tipo de ficheiro não permitido.' }, 415);
+      const declared = Number(c.req.header('content-length') || 0);
+      if (declared > MAX_FILE_BYTES) return c.json({ ok: false, error: 'Ficheiro demasiado grande (máx. 10 MB).' }, 413);
+      const buf = await c.req.arrayBuffer();
+      if (buf.byteLength === 0 || buf.byteLength > MAX_FILE_BYTES) return c.json({ ok: false, error: 'Tamanho de ficheiro inválido (máx. 10 MB).' }, 413);
+      const tenant = r.p.role === 'super_admin' ? (r.p.tenant_id || 'super-admin') : r.p.tenant_id;
+      const key = buildKey(tenant, randomHex(8), c.req.query('name') || 'ficheiro');
+      await c.env.FILES.put(key, buf, { httpMetadata: { contentType: type }, customMetadata: { uploadedBy: r.p.uid } });
+      return c.json({ ok: true, key, url: `/api/files/${key}`, size: buf.byteLength, contentType: type });
+    } catch (e: any) {
+      console.error('[files put]', e?.message || e);
+      return c.json({ ok: false, error: 'Erro ao guardar o ficheiro.' }, 500);
+    }
+  });
+  app.get('/api/files/*', async (c: any) => {
+    try {
+      const r = await fileCaller(c, false);
+      if ('error' in r) return r.error;
+      const key = decodeURIComponent(new URL(c.req.url).pathname.replace(/^\/api\/files\//, ''));
+      if (!canAccessKey(r.p, key)) return c.json({ ok: false, error: 'Acesso negado.' }, 403);
+      const obj = await c.env.FILES.get(key);
+      if (!obj) return c.json({ ok: false, error: 'Ficheiro não encontrado.' }, 404);
+      return new Response(obj.body, { headers: {
+        'content-type': obj.httpMetadata?.contentType || 'application/octet-stream',
+        'content-length': String(obj.size),
+        'x-content-type-options': 'nosniff',
+        'content-disposition': 'inline',
+        'cache-control': 'private, max-age=300',
+        'content-security-policy': "default-src 'none'; sandbox",
+      } });
+    } catch (e: any) {
+      console.error('[files get]', e?.message || e);
+      return c.json({ ok: false, error: 'Erro ao ler o ficheiro.' }, 500);
+    }
+  });
+  app.delete('/api/files/*', async (c: any) => {
+    try {
+      const r = await fileCaller(c, true);
+      if ('error' in r) return r.error;
+      const key = decodeURIComponent(new URL(c.req.url).pathname.replace(/^\/api\/files\//, ''));
+      if (!canAccessKey(r.p, key)) return c.json({ ok: false, error: 'Acesso negado.' }, 403);
+      await c.env.FILES.delete(key);
+      return c.json({ ok: true });
+    } catch (e: any) {
+      console.error('[files delete]', e?.message || e);
+      return c.json({ ok: false, error: 'Erro ao apagar o ficheiro.' }, 500);
+    }
+  });
 }

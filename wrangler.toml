@@ -19,15 +19,15 @@ ENVIRONMENT = "production"
 # 3) descomente os blocos abaixo e preencha o database_id
 # 4) npm run db:migrate:remote
 # ---------------------------------------------------------------------------
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "sge-db"
-# database_id = "COLE_AQUI_O_DATABASE_ID"
-# migrations_dir = "migrations"
-#
-# [[r2_buckets]]
-# binding = "FILES"
-# bucket_name = "sge-files"
+[[d1_databases]]
+binding = "DB"
+database_name = "sge-db"
+database_id = "COLE_AQUI_O_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "sge-files"
 
 # ---------------------------------------------------------------------------
 # Segredos do Worker (npx wrangler secret put <NOME>)

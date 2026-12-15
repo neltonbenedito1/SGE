@@ -2356,7 +2356,7 @@ export default function SuperAdminPortal({
     );
   }
 
-  // Solicita envio real do e-mail de reposição pelo Firebase Authentication (Backend)
+  // Solicita envio real do e-mail de reposição pelo autenticação do SGE (Backend)
   async function handleRequestOtp() {
     if (!selectedTenantForPasswordReset) return;
     if (!newPassword || !confirmPassword) {
@@ -2383,7 +2383,7 @@ export default function SuperAdminPortal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Não foi possível enviar o e-mail de reposição pelo Firebase.');
+        throw new Error(data.error || 'Não foi possível enviar o e-mail de reposição pelo SGE.');
       }
 
       setGeneratedOtp('firebase_oob');
@@ -2391,21 +2391,21 @@ export default function SuperAdminPortal({
       setIsOtpRequested(true);
       setOtpCode('');
 
-      setOtpMessage(data.message || "E-mail de reposição enviado pelo Firebase Authentication para o e-mail do administrador.");
+      setOtpMessage(data.message || "E-mail de reposição enviado pelo autenticação do SGE para o e-mail do administrador.");
       setShowVerificationPopup(true);
       setTimeout(() => {
         setShowVerificationPopup(false);
       }, 6000);
 
       await auditLog(
-        "Solicitar Reposição Firebase",
+        "Solicitar Reposição",
         "Tenant",
         selectedTenantForPasswordReset.id,
-        `Solicitação de reposição de palavra-passe via Firebase Authentication enviada para ${adminEmail}.`
+        `Solicitação de reposição de palavra-passe via autenticação do SGE enviada para ${adminEmail}.`
       );
     } catch (err: any) {
       console.error("Error requesting Firebase password reset:", err);
-      alert(err?.message || "Erro ao solicitar reposição de senha via Firebase.");
+      alert(err?.message || "Erro ao solicitar reposição de senha via SGE.");
     } finally {
       setLoading(false);
     }
@@ -2415,7 +2415,7 @@ export default function SuperAdminPortal({
   async function handleValidatePasswordChange() {
     if (!selectedTenantForPasswordReset) return;
     if (!isOtpRequested) {
-      alert("Solicite primeiro o envio do e-mail de reposição via Firebase.");
+      alert("Solicite primeiro o envio do e-mail de reposição via SGE.");
       return;
     }
     const cleanCode = otpCode.trim();
@@ -2447,11 +2447,11 @@ export default function SuperAdminPortal({
         "Alteração de Senha de Admin",
         "Tenant",
         selectedTenantForPasswordReset.id,
-        `Palavra-passe do administrador (${adminResetEmail}) redefinida com sucesso via Firebase Authentication.`
+        `Palavra-passe do administrador (${adminResetEmail}) redefinida com sucesso via autenticação do SGE.`
       );
 
       setIsPasswordChangedSuccessfully(true);
-      alert(data.message || "Senha alterada com sucesso no Firebase Authentication! As credenciais antigas foram invalidadas.");
+      alert(data.message || "Senha alterada com sucesso no autenticação do SGE! As credenciais antigas foram invalidadas.");
 
       setTimeout(() => {
         setIsPasswordResetModalOpen(false);

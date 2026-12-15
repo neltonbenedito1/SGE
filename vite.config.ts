@@ -22,7 +22,6 @@ export default defineConfig(() => {
             const normalizedId = id.replace(/\\/g, '/');
             if (!normalizedId.includes('/node_modules/')) return undefined;
             if (/\/node_modules\/(react|react-dom|scheduler)\//.test(normalizedId)) return 'vendor-react';
-            if (normalizedId.includes('/node_modules/firebase/') || normalizedId.includes('/node_modules/@firebase/')) return 'vendor-firebase';
             if (normalizedId.includes('/node_modules/@xyflow/')) return 'vendor-workflow';
             if (normalizedId.includes('/node_modules/recharts/')) return 'vendor-charts';
             if (normalizedId.includes('/node_modules/d3-') || normalizedId.includes('/node_modules/victory-vendor/')) return 'vendor-d3';
