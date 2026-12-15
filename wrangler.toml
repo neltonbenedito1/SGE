@@ -2,6 +2,11 @@ name = "sge"
 main = "src/worker.ts"
 compatibility_date = "2024-10-22"
 compatibility_flags = ["nodejs_compat"]
+# Mantém variáveis/segredos definidos no painel da Cloudflare em cada deploy (sem isto, variáveis do tipo "Texto" são apagadas).
+keep_vars = true
+
+[observability]
+enabled = true
 
 [assets]
 directory = "./dist"
