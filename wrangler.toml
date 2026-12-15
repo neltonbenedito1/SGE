@@ -22,7 +22,7 @@ ENVIRONMENT = "production"
 [[d1_databases]]
 binding = "DB"
 database_name = "sge-db"
-database_id = "COLE_AQUI_O_DATABASE_ID"
+database_id = "1794bc08-e484-4f1c-9a41-1f9550fe899d"
 migrations_dir = "migrations"
 
 [[r2_buckets]]
