@@ -32,7 +32,6 @@ import {
 
 const SuperAdminPortal = lazyWithRetry(() => import('./components/SuperAdminPortal'), 'SuperAdminPortal');
 const TenantPortal = lazyWithRetry(() => import('./components/TenantPortal'), 'TenantPortal');
-const BrandbookView = lazyWithRetry(() => import('./components/BrandbookView'), 'BrandbookView');
 const StripeCheckoutStatus = lazyWithRetry(
   () => import('./components/StripeCheckoutStatus').then((m) => ({ default: m.StripeCheckoutStatus })),
   'StripeCheckoutStatus'
@@ -133,19 +132,17 @@ export function applyThemeToDom(theme: string) {
 
 export default function App() {
   const initialSession = getUserSessionCookie();
-  const getInitialView = (): 'landing' | 'superadmin' | 'tenant' | 'brandbook' => {
+  const getInitialView = (): 'landing' | 'superadmin' | 'tenant' => {
     if (initialSession) {
       if (initialSession.tipo === 'super_admin' || initialSession.tipo === 'suporte') return 'superadmin';
       return 'tenant';
     }
     const saved = getCurrentView();
-    if (saved === 'brandbook' || saved === 'landing') {
-      return saved as any;
-    }
+    void saved;
     return 'landing';
   };
 
-  const [currentView, setCurrentView] = useState<'landing' | 'superadmin' | 'tenant' | 'brandbook'>(getInitialView);
+  const [currentView, setCurrentView] = useState<'landing' | 'superadmin' | 'tenant'>(getInitialView);
   const [selectedTenantId, setSelectedTenantId] = useState<string>(initialSession?.tenant_id || 'tenant-maputo');
   const [selectedRole, setSelectedRole] = useState<'admin' | 'director' | 'docente' | 'pai' | 'estudante'>(
     (initialSession?.tipo as any) || 'admin'
@@ -760,6 +757,7 @@ export default function App() {
       // O servidor é a única fonte de verdade. A flag em localStorage pode vir de uma instalação anterior
       // no mesmo domínio (ex.: antes da migração), por isso nunca a usamos para esconder o registo inicial.
       let serverAnswered = false;
+      let serverError = '';
       try {
         const res = await fetch('/api/auth/bootstrap/status', { cache: 'no-store' });
         const rawText = await res.text();
@@ -781,8 +779,12 @@ export default function App() {
           }
           return;
         }
-      } catch (e) {}
+        serverError = String(data?.error || `HTTP ${res.status}`);
+      } catch (e: any) {
+        serverError = String(e?.message || 'sem ligação ao servidor');
+      }
       if (serverAnswered) return;
+      if (serverError) setLoginError(`Servidor indisponível: ${serverError}`);
 
       // 3. Verificação no Firestore (tanto system_config quanto superusers e users)
       try {
@@ -1781,48 +1783,16 @@ export default function App() {
         <StripeCheckoutStatus />
       </Suspense>
 
-      {/* VIEW: BRANDBOOK & HOMEPAGE PRESENTATION */}
-      {(currentView === 'landing' || currentView === 'brandbook') && (
-        <ModuleErrorBoundary title="Página Inicial">
-          <Suspense fallback={<ModuleSkeleton title="A carregar portal institucional..." rows={5} />}>
-            <BrandbookView
-              onOpenLogin={() => setIsLoginModalOpen(true)}
-              onOpenCookiePolicy={() => setIsCookiePolicyOpen(true)}
-              systemLang={systemLang}
-              onChangeLanguage={(lang) => {
-                setSystemLanguage(lang);
-                setSystemLang(lang);
-                saveLastAction(`Alterou o idioma do sistema para ${lang}`);
-              }}
-              activeTheme={activeTheme}
-              onToggleTheme={() => {
-                handleThemeChange(activeTheme === 'theme-dark' ? 'theme-slate' : 'theme-dark');
-              }}
-              isBootstrapMode={Boolean(bootstrapStatus?.allowsBootstrap && !bootstrapStatus?.initialized && isBootstrapMode)}
-            />
-          </Suspense>
-        </ModuleErrorBoundary>
+      {/* VIEW: INÍCIO = JANELA DE LOGIN (sem página institucional) */}
+      {currentView === 'landing' && (
+        <div className={`fixed inset-0 -z-0 ${activeTheme === 'theme-dark' ? 'bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950' : 'bg-gradient-to-br from-slate-100 via-white to-blue-50'}`} />
       )}
 
       {/* LOGIN & SIGN-UP POPUP MODAL (OPENED VIA  LOGIN / SIGN-UP) */}
-      {isLoginModalOpen && (currentView === 'landing' || currentView === 'brandbook') && (
+      {currentView === 'landing' && (
         <div className="fixed inset-0 z-[9980] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-in fade-in duration-300">
-          <div 
-            className="fixed inset-0 -z-10" 
-            onClick={() => setIsLoginModalOpen(false)} 
-          />
           <div className={`relative max-w-2xl w-full ${activeTheme === 'theme-dark' ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900 shadow-2xl'} rounded-3xl border shadow-2xl p-6 md:p-10 space-y-6 transition-all duration-300 my-auto animate-in zoom-in-95 duration-200 ring-1 ring-white/10 overflow-hidden`}>
             
-            {/* Close Button */}
-            <button
-              type="button"
-              onClick={() => setIsLoginModalOpen(false)}
-              className={`absolute top-5 right-5 p-2 rounded-full ${activeTheme === 'theme-dark' ? 'text-slate-400 hover:text-white hover:bg-slate-800' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'} transition-colors cursor-pointer`}
-              title="Fechar"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
             {/* Header with Title and Sign-up Button */}
             <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b ${activeTheme === 'theme-dark' ? 'border-slate-800' : 'border-slate-200'} pb-5`}>
               <div className="space-y-3">
@@ -2041,12 +2011,16 @@ export default function App() {
             {/* Footer */}
             <div className={`text-center text-xs ${activeTheme === 'theme-dark' ? 'text-slate-500 border-slate-800' : 'text-slate-400 border-slate-200'} pt-2 border-t`}>
               Nelton Benedito • MVP Sistema SaaS Educacional Multi-Contas
+              <div className="mt-2 flex items-center justify-center gap-4">
+                <button type="button" onClick={() => setIsCookiePolicyOpen(true)} className="underline hover:text-blue-500 cursor-pointer">Política de Cookies</button>
+                <button type="button" onClick={() => handleThemeChange(activeTheme === 'theme-dark' ? 'theme-slate' : 'theme-dark')} className="underline hover:text-blue-500 cursor-pointer">{activeTheme === 'theme-dark' ? 'Tema claro' : 'Tema escuro'}</button>
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* POPUP MODAL: ESQUECI PALAVRA-PASSE VIA FIREBASE (PORTAL OVERLAY) */}
+      {/* POPUP MODAL: ESQUECI PALAVRA-PASSE (PORTAL OVERLAY) */}
       {isForgotPasswordOpen && (() => {
         const forgotModal = (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 z-[999999] overflow-y-auto animate-in fade-in duration-200">
@@ -2060,7 +2034,7 @@ export default function App() {
                 </div>
                 <div>
                   <h3 className="font-bold text-sm">Recuperação de Palavra-Passe</h3>
-                  <p className="text-[11px] text-slate-400">Envio e validação oficial pelo Firebase Authentication.</p>
+                  <p className="text-[11px] text-slate-400">Código de verificação enviado por e-mail.</p>
                 </div>
               </div>
               <button
