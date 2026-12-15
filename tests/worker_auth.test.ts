@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { createSqliteD1 } from '../server/db/sqliteDriver';
 import { setStoreDriver, firestore } from '../server/db/store';
-import { bootstrapSuperAdmin, getBootstrapStatus, authenticateWebUser, ensureInitialSuperAdminWeb, __resetStartupCheckForTests } from '../src/worker/webAuth';
+import { bootstrapSuperAdmin, getBootstrapStatus, authenticateWebUser, ensureInitialSuperAdminWeb, getStartupError, __resetStartupCheckForTests } from '../src/worker/webAuth';
 import { issueSession, getWebSession, deleteWebSession, revokeAllUserSessions, checkLockout, recordFailedLogin } from '../src/worker/webSession';
 import { hashPasswordPBKDF2 } from '../src/worker/webCrypto';
 import { hashPasswordPBKDF2 as nodeHash } from '../server/security/authManager';
@@ -26,6 +26,16 @@ describe('Worker: autenticação sobre D1', () => {
     await ensureInitialSuperAdminWeb({ ...e, SUPERADMIN_PASSWORD: 'Outra#Senha2026xx' });
     expect(await authenticateWebUser('root@escola.mz', 'Outra#Senha2026xx')).toBe(null);
     expect((await firestore.collection('superusers').get()).size).toBe(1);
+  });
+
+  it('segredos com espaços/quebra de linha no fim funcionam; palavra-passe fraca fica registada como erro', async () => {
+    await ensureInitialSuperAdminWeb({ ...env, SUPERADMIN_EMAIL: ' root@escola.mz\n', SUPERADMIN_PASSWORD: 'Segura#Senha2026\n' });
+    expect((await authenticateWebUser('root@escola.mz', 'Segura#Senha2026'))?.role).toBe('super_admin');
+    setStoreDriver(createSqliteD1());
+    __resetStartupCheckForTests();
+    await ensureInitialSuperAdminWeb({ ...env, SUPERADMIN_EMAIL: 'x@escola.mz', SUPERADMIN_PASSWORD: 'fraca' });
+    expect((await getBootstrapStatus()).initialized).toBe(false);
+    expect(String(getStartupError()).length > 0).toBe(true);
   });
 
   it('bootstrap concorrente cria um único super admin', async () => {
