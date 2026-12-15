@@ -757,30 +757,32 @@ export default function App() {
 
   useEffect(() => {
     async function checkSuperAdminExistence() {
-      // 1. Verificar cache local de bootstrap concluído
-      if (localStorage.getItem('sysedu_bootstrap_completed') === 'true') {
-        setBootstrapStatus({ initialized: true, allowsBootstrap: false });
-        setIsBootstrapMode(false);
-        return;
-      }
-
-      // 2. Consulta à API do servidor
+      // O servidor é a única fonte de verdade. A flag em localStorage pode vir de uma instalação anterior
+      // no mesmo domínio (ex.: antes da migração), por isso nunca a usamos para esconder o registo inicial.
+      let serverAnswered = false;
       try {
-        const res = await fetch('/api/auth/bootstrap/status');
+        const res = await fetch('/api/auth/bootstrap/status', { cache: 'no-store' });
         const rawText = await res.text();
         let data: any = null;
         try {
           data = JSON.parse(rawText);
         } catch {}
-        if (res.ok && data) {
+        if (res.ok && data && typeof data.initialized === 'boolean') {
+          serverAnswered = true;
           if (data.initialized === true || !data.allowsBootstrap) {
             setBootstrapStatus({ initialized: true, allowsBootstrap: false });
             setIsBootstrapMode(false);
-            localStorage.setItem('sysedu_bootstrap_completed', 'true');
-            return;
+            try { localStorage.setItem('sysedu_bootstrap_completed', 'true'); } catch {}
+          } else {
+            try { localStorage.removeItem('sysedu_bootstrap_completed'); } catch {}
+            setBootstrapStatus({ initialized: false, allowsBootstrap: true });
+            setIsBootstrapMode(true);
+            if (data.startupError) setLoginError(`O super admin definido nos segredos não pôde ser criado: ${data.startupError} Crie-o aqui com uma palavra-passe que cumpra a política.`);
           }
+          return;
         }
       } catch (e) {}
+      if (serverAnswered) return;
 
       // 3. Verificação no Firestore (tanto system_config quanto superusers e users)
       try {

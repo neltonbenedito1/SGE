@@ -174,24 +174,39 @@ export async function bootstrapSuperAdmin(params: { email: string; password: str
 }
 
 let startupChecked = false;
+let startupError: string | null = null;
+let startupLastAttempt = 0;
+const STARTUP_RETRY_MS = 30_000;
+
+/** Motivo (sem dados sensíveis) da última falha ao criar o super admin inicial, para diagnóstico. */
+export function getStartupError(): string | null { return startupError; }
+
 /** Cria o super admin inicial (uma vez por isolate) se SUPERADMIN_EMAIL/SUPERADMIN_PASSWORD estiverem definidos e ainda não existir nenhum. */
 export async function ensureInitialSuperAdminWeb(env: WebEnv): Promise<void> {
   if (startupChecked) return;
-  if (!env.SUPERADMIN_EMAIL || !env.SUPERADMIN_PASSWORD) { startupChecked = true; return; }
+  // Os segredos colados no painel costumam trazer espaços/quebras de linha no fim.
+  const email = String(env.SUPERADMIN_EMAIL || '').trim();
+  const password = String(env.SUPERADMIN_PASSWORD || '').trim();
+  if (!email || !password) { startupChecked = true; return; }
+  const now = Date.now();
+  if (startupError && now - startupLastAttempt < STARTUP_RETRY_MS) return;
+  startupLastAttempt = now;
   try {
     const status = await getBootstrapStatus();
     if (!status.initialized) {
-      await bootstrapSuperAdmin({ email: env.SUPERADMIN_EMAIL, password: env.SUPERADMIN_PASSWORD, nome: env.SUPERADMIN_NAME });
+      await bootstrapSuperAdmin({ email, password, nome: env.SUPERADMIN_NAME?.trim() || undefined });
       console.log('[auth] super admin inicial criado no arranque');
     }
+    startupError = null;
     startupChecked = true;
   } catch (e: any) {
-    console.error('[auth] criação do super admin inicial falhou:', e?.message || e);
-    // outra réplica pode ter criado entretanto; volta a tentar no próximo pedido apenas se ainda não existir
-    try { if ((await getBootstrapStatus()).initialized) startupChecked = true; } catch {}
+    startupError = String(e?.message || e).slice(0, 300);
+    console.error('[auth] criação do super admin inicial falhou:', startupError);
+    // outra réplica pode ter criado entretanto
+    try { if ((await getBootstrapStatus()).initialized) { startupError = null; startupChecked = true; } } catch {}
   }
 }
-export function __resetStartupCheckForTests() { startupChecked = false; }
+export function __resetStartupCheckForTests() { startupChecked = false; startupError = null; startupLastAttempt = 0; }
 
 // --- Reposição de palavra-passe por OTP ------------------------------------------------------------------------
 
@@ -270,7 +285,7 @@ export function registerWebAuthRoutes<E extends WebEnv>(app: Hono<{ Bindings: E 
   // Estado do bootstrap
   app.get('/api/auth/bootstrap/status', async (c) => {
     const s = await getBootstrapStatus();
-    return c.json({ ...s, source: 'cloudflare-worker' });
+    return c.json({ ...s, source: 'cloudflare-worker', ...(!s.initialized && startupError ? { startupError } : {}) });
   });
 
   app.post('/api/auth/bootstrap', async (c) => {
