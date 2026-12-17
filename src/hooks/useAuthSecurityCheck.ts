@@ -4,7 +4,8 @@
  */
 
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { auth, db } from '../lib/firebase';
+import { db } from '../lib/db';
+import { auth } from '../lib/session';
 import { doc, onSnapshot } from '../lib/db';
 import { getUserSessionCookie, deleteCookie } from '../lib/cookies';
 

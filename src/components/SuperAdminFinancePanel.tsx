@@ -34,7 +34,7 @@ import {
   Sparkles
 } from "lucide-react";
 import { collection, getDocs, addDoc, doc, updateDoc, deleteDoc, setDoc, query, where } from "../lib/db";
-import { db } from "../lib/firebase";
+import { db } from "../lib/db";
 import { 
   syncStripePlans, 
   openStripeCustomerPortal, 

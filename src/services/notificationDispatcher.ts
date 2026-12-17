@@ -1,5 +1,5 @@
 import { addDoc, collection, doc } from '../lib/db';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { Notificacao } from '../types';
 import { sendBrowserNotification } from '../lib/browserNotifications';
 import { commitBatchOperations, BatchMutationOp } from '../lib/firestoreScalable';

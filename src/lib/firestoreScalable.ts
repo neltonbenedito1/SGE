@@ -26,7 +26,8 @@ import {
   writeBatch,
   DocumentData,
 } from './db';
-import { db, auth } from './firebase';
+import { db } from './db';
+import { auth } from './session';
 import { assertWriteAllowed } from './expiredLock';
 
 export const DEFAULT_PAGE_SIZE = 25;

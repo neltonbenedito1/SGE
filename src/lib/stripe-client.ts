@@ -36,7 +36,7 @@ export async function redirectToStripeCheckout(params: CreateCheckoutSessionPara
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (typeof document !== "undefined") {
       try {
-        const { auth } = await import("./firebase");
+        const { auth } = await import("./session");
         if (auth.currentUser) {
           const token = await auth.currentUser.getIdToken();
           if (token) headers["Authorization"] = `Bearer ${token}`;

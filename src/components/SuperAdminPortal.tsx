@@ -29,7 +29,9 @@ import {
   QueryDocumentSnapshot,
   DocumentData
 } from '../lib/db';
-import { db, auth, registerUserInFirebaseAuth } from '../lib/firebase';
+import { db } from '../lib/db';
+import { auth } from '../lib/session';
+import { provisionCredentials } from '../lib/credentials';
 import { invalidateGlobalCache, invalidateTenantCache, clearTenantCaches } from '../lib/referenceCache';
 import {
   computeSuperAdminMetrics,
@@ -735,8 +737,6 @@ export default function SuperAdminPortal({
       return null;
     }
   });
-  const [showUnauthorizedDomainModal, setShowUnauthorizedDomainModal] = useState(false);
-  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState('');
 
   // Cloudflare DNS Configuration State
   const [cloudflareNs, setCloudflareNs] = useState({
@@ -862,7 +862,6 @@ export default function SuperAdminPortal({
     if (globalSmtp.smtp_type === 'gmail' && currentToken && (globalSmtp.status === 'ativo' || !!globalSmtp.user)) {
       try {
         const result = await sendGmailApiEmail(to, subject, body, currentToken);
-        console.log(`[Gmail API Direct] Sent email to ${to}`);
         return { success: true, method: 'gmail_api', result };
       } catch (apiErr: any) {
         console.warn("Gmail API direct dispatch failed, attempting fallback to backend SMTP route:", apiErr);
@@ -916,7 +915,7 @@ export default function SuperAdminPortal({
 
   // Google Login for SMTP config
   async function handleGoogleSmtpLogin() {
-    // O login Google usava o provedor do Firebase Auth, removido na migração para Cloudflare.
+    // O login por conta Google/Gmail não está disponível nesta versão.
     // Alternativas: SMTP com "Senha de App" do Gmail, ou um cliente OAuth próprio (Google Identity Services).
     showSystemNotification(
       'O login com Google já não está disponível. Configure o Gmail por SMTP com Senha de App.',
@@ -1393,7 +1392,6 @@ export default function SuperAdminPortal({
               syncRes.smtpConfigsSynced > 0 ||
               syncRes.plansSynced > 0)
           ) {
-            console.log("[Background Sync] Successfully synchronized offline/temporary data to Firestore!");
             loadData();
           }
         } catch (err: any) {
@@ -2036,7 +2034,7 @@ export default function SuperAdminPortal({
           await setDoc(doc(db, 'tenants', generatedId), newTenant);
           invalidateGlobalCache(['tenants_public']).catch(() => {});
           await setDoc(doc(db, 'users', tenantAdminUser.id), tenantAdminUser);
-          await registerUserInFirebaseAuth(adminEmailClean, tempPassword);
+          await provisionCredentials({ email: adminEmailClean, password: tempPassword, role: 'admin', nome: tenantAdminUser.nome, tenantId: generatedId });
           await setDoc(doc(db, 'configuracoes', tenantConfig.id), tenantConfig);
           void (async () => {
             try {
@@ -2356,7 +2354,7 @@ export default function SuperAdminPortal({
     );
   }
 
-  // Solicita envio real do e-mail de reposição pelo autenticação do SGE (Backend)
+  // Solicita envio real do e-mail de reposição pelo servidor
   async function handleRequestOtp() {
     if (!selectedTenantForPasswordReset) return;
     if (!newPassword || !confirmPassword) {
@@ -2386,12 +2384,12 @@ export default function SuperAdminPortal({
         throw new Error(data.error || 'Não foi possível enviar o e-mail de reposição pelo SGE.');
       }
 
-      setGeneratedOtp('firebase_oob');
+      setGeneratedOtp('server_otp');
       setOtpExpiration(new Date(Date.now() + 60 * 60 * 1000));
       setIsOtpRequested(true);
       setOtpCode('');
 
-      setOtpMessage(data.message || "E-mail de reposição enviado pelo autenticação do SGE para o e-mail do administrador.");
+      setOtpMessage(data.message || "E-mail de reposição enviado para o e-mail do administrador.");
       setShowVerificationPopup(true);
       setTimeout(() => {
         setShowVerificationPopup(false);
@@ -2401,17 +2399,17 @@ export default function SuperAdminPortal({
         "Solicitar Reposição",
         "Tenant",
         selectedTenantForPasswordReset.id,
-        `Solicitação de reposição de palavra-passe via autenticação do SGE enviada para ${adminEmail}.`
+        `Solicitação de reposição de palavra-passe enviada para ${adminEmail}.`
       );
     } catch (err: any) {
-      console.error("Error requesting Firebase password reset:", err);
+      console.error("Erro ao solicitar reposição de palavra-passe:", err);
       alert(err?.message || "Erro ao solicitar reposição de senha via SGE.");
     } finally {
       setLoading(false);
     }
   }
 
-  // Valida oobCode/OTP no Firebase backend e sincroniza nova palavra-passe
+  // Valida o código de verificação no servidor e define a nova palavra-passe
   async function handleValidatePasswordChange() {
     if (!selectedTenantForPasswordReset) return;
     if (!isOtpRequested) {
@@ -2420,7 +2418,7 @@ export default function SuperAdminPortal({
     }
     const cleanCode = otpCode.trim();
     if (!cleanCode) {
-      alert("Insira o código (oobCode), o link completo recebido ou o código de verificação.");
+      alert("Insira o código de verificação recebido por e-mail.");
       return;
     }
 
@@ -2432,7 +2430,6 @@ export default function SuperAdminPortal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: adminResetEmail,
-          oobCode: cleanCode,
           otp: cleanCode,
           newPassword,
           confirmPassword,
@@ -2447,11 +2444,11 @@ export default function SuperAdminPortal({
         "Alteração de Senha de Admin",
         "Tenant",
         selectedTenantForPasswordReset.id,
-        `Palavra-passe do administrador (${adminResetEmail}) redefinida com sucesso via autenticação do SGE.`
+        `Palavra-passe do administrador (${adminResetEmail}) redefinida com sucesso .`
       );
 
       setIsPasswordChangedSuccessfully(true);
-      alert(data.message || "Senha alterada com sucesso no autenticação do SGE! As credenciais antigas foram invalidadas.");
+      alert(data.message || "Senha alterada com sucesso com sucesso! As credenciais antigas foram invalidadas.");
 
       setTimeout(() => {
         setIsPasswordResetModalOpen(false);
@@ -2519,8 +2516,8 @@ export default function SuperAdminPortal({
       );
     } else if (action === 'delete') {
       showConfirm(
-        "Excluir Contas Selecionadas do Firebase",
-        `Tem certeza de que deseja excluir permanentemente do Firebase as ${selectedTenantIds.length} instituições selecionadas e todos os seus usuários?`,
+        "Excluir contas selecionadas",
+        `Tem certeza de que deseja excluir permanentemente as ${selectedTenantIds.length} instituições selecionadas e todos os seus usuários?`,
         async () => {
           try {
             await Promise.all(selectedTenantIds.map(async (id) => {
@@ -2531,13 +2528,13 @@ export default function SuperAdminPortal({
 
               await deleteTenantAssociatedRecords(id);
 
-              await auditLog("Excluir Conta (Lote Firebase)", "Tenant", id, `Excluída conta e dados associados do Firebase via ação em lote`);
+              await auditLog("Excluir Conta (Lote)", "Tenant", id, `Excluída conta e dados associados via ação em lote`);
             }));
-            showSystemNotification(`${selectedTenantIds.length} conta(s) excluída(s) com sucesso do Firebase!`, 'cadastro');
+            showSystemNotification(`${selectedTenantIds.length} conta(s) excluída(s) com sucesso!`, 'cadastro');
             loadData();
             setSelectedTenantIds([]);
           } catch (err: any) {
-            console.error("Erro ao excluir contas em lote do Firebase:", err);
+            console.error("Erro ao excluir contas em lote:", err);
             showSystemNotification(`Erro ao excluir contas em lote: ${err.message || err}`, 'erro');
           }
         },
@@ -5345,7 +5342,7 @@ export default function SuperAdminPortal({
             </button>
 
             <h3 className="text-base font-bold text-slate-900 font-sans flex items-center gap-2 mb-2">
-              <Lock className="w-5 h-5 text-indigo-600" /> Alterar Senha de Administrador (Firebase)
+              <Lock className="w-5 h-5 text-indigo-600" /> Alterar senha de administrador
             </h3>
             <p className="text-xs text-slate-400 mb-6">
               Redefina com segurança a senha de acesso da escola <strong className="text-slate-700">{selectedTenantForPasswordReset.nome}</strong>.
@@ -5395,18 +5392,18 @@ export default function SuperAdminPortal({
                   disabled={loading}
                   className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold py-2.5 rounded-lg text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Enviar E-mail de Reposição (Firebase)
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Enviar código de verificação
                 </button>
               ) : (
                 <div className="border-t border-slate-100 pt-4 space-y-3 animate-fadeIn">
                   <div>
-                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Código (oobCode) ou Link do E-mail Firebase</label>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Código de verificação</label>
                     <input 
                       type="text"
                       required
                       value={otpCode}
                       onChange={(e) => setOtpCode(e.target.value)}
-                      placeholder="Cole o código (oobCode) ou o link recebido por e-mail"
+                      placeholder="000000"
                       className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900 font-mono"
                     />
                   </div>
@@ -7181,93 +7178,6 @@ export default function SuperAdminPortal({
                   {isSaving ? 'Excluindo e Revogando...' : 'Excluir Definitivamente e Revogar Acesso'}
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: FIREBASE AUTH UNAUTHORIZED DOMAIN */}
-      {showUnauthorizedDomainModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md flex items-center justify-center p-4 z-[9990] animate-in fade-in duration-200">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-amber-500/30 relative text-slate-900 dark:text-slate-100">
-            <button 
-              type="button"
-              onClick={() => setShowUnauthorizedDomainModal(false)} 
-              className="absolute top-5 right-5 p-2 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-500 flex items-center justify-center shrink-0">
-                <Globe className="w-6 h-6 stroke-[2.5]" />
-              </div>
-              <div>
-                <span className="bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase font-mono">
-                  Firebase Auth: auth/unauthorized-domain
-                </span>
-                <h3 className="text-lg font-black font-sans mt-0.5">
-                  Domínio Não Autorizado no Firebase
-                </h3>
-              </div>
-            </div>
-
-            <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-2xl p-4 text-xs space-y-2 mb-4">
-              <p className="font-bold text-amber-900 dark:text-amber-300">
-                O domínio do seu provedor de hospedagem atual não está na lista de domínios autorizados do Firebase Auth:
-              </p>
-              <div className="bg-white dark:bg-slate-950 p-2.5 rounded-xl border border-amber-300 dark:border-amber-800 font-mono text-rose-600 dark:text-rose-400 font-bold text-center flex items-center justify-between gap-2">
-                <span className="truncate">{unauthorizedDomainHost || window.location.hostname}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(unauthorizedDomainHost || window.location.hostname);
-                    showSystemNotification("Domínio copiado!", "sucesso");
-                  }}
-                  className="bg-amber-100 hover:bg-amber-200 dark:bg-amber-900 dark:hover:bg-amber-800 text-amber-800 dark:text-amber-200 p-1.5 rounded-lg transition-colors shrink-0 cursor-pointer"
-                  title="Copiar Domínio"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-3 text-xs text-slate-600 dark:text-slate-300 mb-6">
-              <p className="font-semibold text-slate-800 dark:text-slate-200">
-                Como autorizar no Firebase (Cloudflare, Vercel, Netlify, Custom Domain):
-              </p>
-              <ol className="list-decimal list-inside space-y-2 bg-slate-50 dark:bg-slate-800/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
-                <li>Acesse o <strong>Console do Firebase</strong> -&gt; Seu Projeto.</li>
-                <li>Vá em <strong>Autenticação (Authentication)</strong> -&gt; <strong>Configurações (Settings)</strong> -&gt; <strong>Domínios Autorizados (Authorized Domains)</strong>.</li>
-                <li>Clique em <strong>Adicionar Domínio</strong> e cole: <code className="font-mono text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.5 rounded">{unauthorizedDomainHost || window.location.hostname}</code>.</li>
-              </ol>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowUnauthorizedDomainModal(false);
-                  setGlobalSmtp(prev => ({
-                    ...prev,
-                    smtp_type: 'gmail',
-                    host: 'smtp.gmail.com',
-                    port: 465,
-                    secure: true
-                  }));
-                  showSystemNotification("Modo Gmail com Senha de App ativado. Funciona em qualquer hospedagem!", "config");
-                }}
-                className="w-full sm:w-1/2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3 rounded-xl text-xs transition-colors cursor-pointer text-center shadow-lg shadow-indigo-600/20"
-              >
-                Usar Gmail com Senha de App (Qualquer Hospedagem)
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowUnauthorizedDomainModal(false)}
-                className="w-full sm:w-1/2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold py-3 rounded-xl text-xs text-center cursor-pointer"
-              >
-                Entendi, Fechar
-              </button>
             </div>
           </div>
         </div>

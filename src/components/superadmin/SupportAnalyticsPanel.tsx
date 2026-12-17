@@ -22,7 +22,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { auth } from '../../lib/firebase';
+import { auth } from '../../lib/session';
 import { getCookie } from '../../lib/cookies';
 import type { SupportAnalyticsReport, SupportDepartment } from '../../types';
 import type { SupportContextSnapshot } from './AssistantManagementModule';

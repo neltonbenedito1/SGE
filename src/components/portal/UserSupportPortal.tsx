@@ -18,7 +18,7 @@ import {
   AlertTriangle,
   Lock,
 } from 'lucide-react';
-import { auth } from '../../lib/firebase';
+import { auth } from '../../lib/session';
 import { getCookie } from '../../lib/cookies';
 import { useInstitutionFeatures } from '../../config/institutionTypes';
 import type {

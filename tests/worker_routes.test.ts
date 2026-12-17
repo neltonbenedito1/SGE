@@ -112,4 +112,29 @@ describe('Worker: rotas de utilizadores e super admins', () => {
     const again = await call('POST', '/api/auth/forgot-password/verify-and-reset', { email: SA.email, code, newPassword: 'Outra#Senha2026zz', confirmPassword: 'Outra#Senha2026zz' });
     expect(again.status).toBe(400);
   });
+
+  it('credentials/provision: admin define credenciais na sua escola; não toca noutra escola nem em super admins', async () => {
+    const sa = (await loginAs(SA.email, SA.password)).body.sessionId;
+    await call('POST', '/api/auth/user/create', { email: 'ad@t1.mz', tempPassword: 'Temp#Senha2026x', role: 'admin', targetTenantId: 't1', nome: 'Admin T1' }, sa);
+    await call('POST', '/api/auth/password/change', { email: 'ad@t1.mz', currentPassword: 'Temp#Senha2026x', newPassword: 'Nova#Senha2026y' });
+    const adm = (await loginAs('ad@t1.mz', 'Nova#Senha2026y')).body.sessionId;
+
+    const mk = (extra: any = {}) => ({ email: 'prof@t1.mz', password: 'Zeta#Senha2026z', role: 'docente', nome: 'Prof Um', ...extra });
+    expect((await call('POST', '/api/auth/credentials/provision', mk())).status).toBe(401);
+    expect((await call('POST', '/api/auth/credentials/provision', mk(), adm)).status).toBe(200);
+    const first = await loginAs('prof@t1.mz', 'Zeta#Senha2026z');
+    expect(first.body.mustChangePassword).toBe(true);
+
+    // repor credenciais de quem já existe
+    expect((await call('POST', '/api/auth/credentials/provision', mk({ password: 'Outra#Senha2026w' }), adm)).status).toBe(200);
+    expect((await loginAs('prof@t1.mz', 'Zeta#Senha2026z')).status).toBe(401);
+
+    expect((await call('POST', '/api/auth/credentials/provision', mk({ email: SA.email }), adm)).status).toBe(403);
+    expect((await call('POST', '/api/auth/credentials/provision', mk({ email: 'x@t1.mz', role: 'super_admin' }), adm)).status).toBe(400);
+    expect((await call('POST', '/api/auth/credentials/provision', mk({ email: 'x@t1.mz', password: 'fraca' }), adm)).status).toBe(400);
+
+    // utilizador de outra escola
+    await call('POST', '/api/auth/user/create', { email: 'o@t2.mz', tempPassword: 'Temp#Senha2026x', role: 'docente', targetTenantId: 't2', nome: 'Outro' }, sa);
+    expect((await call('POST', '/api/auth/credentials/provision', mk({ email: 'o@t2.mz' }), adm)).status).toBe(409);
+  });
 });

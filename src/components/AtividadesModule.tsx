@@ -7,7 +7,7 @@ import {
   Layers, Info, Check, X, Tag, User, ArrowRight, Play, TestTube, Lock,
   Trash2, PauseCircle, RefreshCw
 } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { isFirestoreQuotaExhausted } from '../lib/localDb';
 import { collection, doc, getDocs, query, where } from '../lib/db';
 import { addDoc, updateDoc, setDoc, deleteDoc } from '../lib/guardedFirestore';

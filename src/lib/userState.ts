@@ -5,7 +5,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { doc, updateDoc, getDoc } from './db';
-import { db } from './firebase';
+import { db } from './db';
 import { getCookie, saveSettingIfAllowed } from './cookies';
 
 export interface UserPreferences {
@@ -73,7 +73,6 @@ export class SessionStateService {
           }
 
           await updateDoc(userDocRef, updateData);
-          console.log(`[SessionStateService] Synced '${key}' preference to user document successfully.`);
         } catch (error) {
           console.warn(`[SessionStateService] Async sync failed for ${key}:`, error);
         }

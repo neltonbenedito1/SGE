@@ -4,7 +4,7 @@
  */
 
 import { collection, addDoc, getDocs, doc, updateDoc, deleteDoc, query, orderBy, limit } from '../lib/db';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { isFirestoreQuotaExhausted, markFirestoreQuotaExhausted, isQuotaError } from '../lib/localDb';
 import { LogErro, ErrorSeverity, ErrorStatus, ErrorOrigem } from '../types';
 
@@ -383,5 +383,4 @@ export function initGlobalErrorListeners(): void {
     });
   });
 
-  console.log('[ErrorLogger] Global error and rejection interceptors initialized.');
 }

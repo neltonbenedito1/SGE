@@ -31,7 +31,7 @@ import {
   Layers,
   Filter
 } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { collection, getDocs, doc, onSnapshot } from '../lib/db';
 import { setDoc, updateDoc, deleteDoc, writeBatch } from '../lib/guardedFirestore';
 import { UserCategoryPermission, ModulePermissionConfig, ModuleActions } from '../types';
@@ -82,7 +82,6 @@ export const GlobalPermissionsModule: React.FC<GlobalPermissionsModuleProps> = (
     if (showNotification) {
       showNotification(msg, type);
     } else {
-      console.log(`[Notification ${type}]: ${msg}`);
     }
   };
 
@@ -218,7 +217,6 @@ export const GlobalPermissionsModule: React.FC<GlobalPermissionsModuleProps> = (
       });
 
       const count = await mirrorCategoryToUsers(cat);
-      console.log(`Directly synchronized permissions for category "${cat.nome}" (${cat.codigo}) to ${count} user(s).`);
       return count;
     } catch (err) {
       console.error('Error persisting category and syncing users:', err);

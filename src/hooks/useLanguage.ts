@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { doc, updateDoc } from '../lib/db';
-import { db, auth } from '../lib/firebase';
+import { db } from '../lib/db';
+import { auth } from '../lib/session';
 import { SessionStateService } from '../lib/userState';
 import { getUserSessionCookie } from '../lib/cookies';
 
@@ -47,7 +48,6 @@ export function useLanguage() {
           preferredLanguage: lang,
           language: lang // Keep both fields in sync
         });
-        console.log(`[useLanguage] Saved preferredLanguage '${lang}' to Firestore.`);
       } catch (error) {
         console.warn(`[useLanguage] Failed to save preferredLanguage to Firestore:`, error);
       }

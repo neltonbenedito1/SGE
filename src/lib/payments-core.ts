@@ -4,7 +4,7 @@
  */
 
 import { addDoc, collection, doc, updateDoc, getDoc, setDoc } from "./db";
-import { db } from "./firebase"; // import from firebase.ts
+import { db } from "./db";
 
 export type PaymentStatus = "pending" | "succeeded" | "failed" | "refunded";
 export type PaymentMethodType = "card" | "mobile_money" | "bank_transfer";
@@ -86,13 +86,11 @@ export class StripeGateway implements IPaymentGateway {
   }
 
   async createCustomer(nome: string, email: string): Promise<string> {
-    console.log(`[Stripe API] Creating customer ${nome} (${email})`);
     // Simulated remote Stripe call (tokenized)
     return `cus_${Math.random().toString(36).substring(2, 11)}`;
   }
 
   async charge(req: ChargeRequest): Promise<ChargeResponse> {
-    console.log(`[Stripe API] Processing charge of ${req.currency} ${req.amount} with key ${req.idempotency_key}`);
     
     // Simulating delay and fraud check / validation
     if (req.amount <= 0) {
@@ -120,7 +118,6 @@ export class StripeGateway implements IPaymentGateway {
   }
 
   async subscribe(req: SubscriptionRequest): Promise<SubscriptionResponse> {
-    console.log(`[Stripe API] Creating recurring subscription for plan ${req.plan_id}`);
     return {
       id: `sub_${Math.random().toString(36).substring(2, 11)}`,
       success: true,
@@ -131,12 +128,10 @@ export class StripeGateway implements IPaymentGateway {
   }
 
   async cancelSubscription(gateway_subscription_id: string): Promise<boolean> {
-    console.log(`[Stripe API] Cancelling subscription ${gateway_subscription_id}`);
     return true;
   }
 
   async refund(gateway_transaction_id: string, amount?: number): Promise<boolean> {
-    console.log(`[Stripe API] Refunding transaction ${gateway_transaction_id}, amount: ${amount || 'full'}`);
     return true;
   }
 }
@@ -155,7 +150,6 @@ export class MozambiqueGateway implements IPaymentGateway {
   }
 
   async charge(req: ChargeRequest): Promise<ChargeResponse> {
-    console.log(`[M-Pesa API] Requesting USSD Push for amount MZN ${req.amount}`);
     
     // Simulate successful mobile money USSD push prompt
     return {
@@ -170,7 +164,6 @@ export class MozambiqueGateway implements IPaymentGateway {
   }
 
   async subscribe(req: SubscriptionRequest): Promise<SubscriptionResponse> {
-    console.log(`[M-Pesa API] Setting up standing debit order for education fees`);
     return {
       id: `mz_sub_${Math.random().toString(36).substring(2, 11)}`,
       success: true,
@@ -181,12 +174,10 @@ export class MozambiqueGateway implements IPaymentGateway {
   }
 
   async cancelSubscription(gateway_subscription_id: string): Promise<boolean> {
-    console.log(`[M-Pesa API] Cancelling Standing Order ${gateway_subscription_id}`);
     return true;
   }
 
   async refund(gateway_transaction_id: string, amount?: number): Promise<boolean> {
-    console.log(`[M-Pesa API] Mobile money transaction refund ${gateway_transaction_id}`);
     return true;
   }
 }
@@ -263,7 +254,6 @@ export class PaymentService {
     try {
       const idempotencySnap = await getDoc(doc(db, "idempotency_keys", req.idempotency_key));
       if (idempotencySnap.exists()) {
-        console.log(`[Idempotency] Duplicate request found for key: ${req.idempotency_key}. Returning cached response.`);
         return idempotencySnap.data() as ChargeResponse;
       }
     } catch (err) {

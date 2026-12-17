@@ -1,10 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-vi.mock('../src/lib/firebase', () => ({
-  db: {},
-}));
-
 vi.mock('../src/lib/db', () => ({
+  db: {},
   collection: vi.fn(),
   doc: vi.fn(),
   getDocs: vi.fn(),

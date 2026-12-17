@@ -30,7 +30,7 @@ import {
 import { Livro, Edicao, PermissaoBiblioteca, HistoricoLeitura, Avaliacao, Escola } from '../types';
 import { collection, doc, getDocs, query, where, orderBy, limit, QueryDocumentSnapshot, DocumentData } from '../lib/db';
 import { setDoc, addDoc, deleteDoc } from '../lib/guardedFirestore';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { InternalPdfViewer } from './InternalPdfViewer';
 import { compressImageFile } from '../lib/imageCompression';
 import { fetchTenantPage } from '../lib/firestoreScalable';

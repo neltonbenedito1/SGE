@@ -27,7 +27,8 @@ import {
   setDoc,
   writeBatch
 } from '../lib/guardedFirestore';
-import { db, registerUserInFirebaseAuth } from '../lib/firebase';
+import { db } from '../lib/db';
+import { provisionCredentials } from '../lib/credentials';
 import { commitBatchOperations, BatchMutationOp } from '../lib/firestoreScalable';
 import { isTenantSubscriptionExpired, isInstitutionAdminRole, getSubscriptionExpiryDateString } from '../lib/subscriptionUtils';
 import { formatSystemCurrency, useSystemCurrency } from '../lib/currency';
@@ -772,31 +773,7 @@ export default function TenantPortal({
   const [loading, setLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncingHolidays, setIsSyncingHolidays] = useState(false);
-  const [isSyncingAuth, setIsSyncingAuth] = useState(false);
 
-  const handleSyncAllUsersToFirebase = async () => {
-    if (tenantUsers.length === 0) {
-      showSystemNotification("Nenhum usuário encontrado para sincronizar com o SGE.", "info");
-      return;
-    }
-    setIsSyncingAuth(true);
-    showSystemNotification("Sincronizando contas de utilizadores no autenticação do SGE...", "info");
-    let count = 0;
-    try {
-      for (const u of tenantUsers) {
-        if (u.email && u.senha_temporaria) {
-          const pwd = u.senha_temporaria;
-          const success = await registerUserInFirebaseAuth(u.email, pwd);
-          if (success) count++;
-        }
-      }
-      showSystemNotification(`Sincronização concluída! ${count} conta(s) cadastradas e ativas na autenticação do SGE.`, "sucesso");
-    } catch (err: any) {
-      showSystemNotification(`Erro na verificação de contas: ${err?.message || err}`, "erro");
-    } finally {
-      setIsSyncingAuth(false);
-    }
-  };
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
   const [showQuickHelp, setShowQuickHelp] = useState(false);
@@ -3463,7 +3440,7 @@ export default function TenantPortal({
     try {
       const shouldBeActive = isTargetAdmin ? true : resetPasswordForm.desbloquear;
 
-      // 1. Atualização via authSecurityService para garantir troca segura na autenticação do SGE e revogação de tokens
+      // 1. Atualização via authSecurityService para garantir a troca segura e a revogação das sessões
       try {
         await authSecurityService.changePassword({
           targetUid: resetPasswordTargetUser.id,
@@ -4258,7 +4235,6 @@ export default function TenantPortal({
           return;
         }
 
-        // Insert to Firebase
         for (const row of validRows) {
           await addDoc(collection(db, 'escolas'), row);
         }
@@ -5331,13 +5307,8 @@ export default function TenantPortal({
           created_at: new Date().toISOString()
         });
 
-        // Try registering in Firebase Auth
         if (extraUserData.email) {
-          try {
-            await registerUserInFirebaseAuth(extraUserData.email, tempDocentePwd);
-          } catch (e) {
-            console.warn('[Docente] Auth auto-register skipped:', e);
-          }
+          await provisionCredentials({ email: extraUserData.email, password: tempDocentePwd, role: 'docente', nome: cleanDocenteData.nome });
         }
 
         // Create docente record
@@ -5708,7 +5679,6 @@ export default function TenantPortal({
       if (pending.length === 0) return;
 
       const sender = resolvePlatformEmailSender(activeSmtp);
-      console.log(`[Queue Tenant] Encontrados ${pending.length} e-mails pendentes para enviar via ${sender.server} (${sender.identifier}).`);
       for (const email of pending) {
         if (isFirestoreQuotaExhausted()) break;
         try {
@@ -7355,7 +7325,7 @@ export default function TenantPortal({
           await setDoc(doc(db, 'docentes', docGenId), newDocente);
           applyAnalyticsDelta(currentTenantId, 'teacher_created');
           if (teacherEmail) {
-            await registerUserInFirebaseAuth(teacherEmail, teacherTempPwd);
+            await provisionCredentials({ email: teacherEmail, password: teacherTempPwd, role: 'docente', nome: newDocente.nome });
           }
 
           await addDoc(collection(db, 'notificacoes'), {
@@ -7535,7 +7505,7 @@ export default function TenantPortal({
           } as any;
           await setDoc(doc(db, 'estudantes', estGenId), newEstudante);
           applyAnalyticsDelta(currentTenantId, 'student_created');
-          await registerUserInFirebaseAuth(studentEmail, studentPwd);
+          await provisionCredentials({ email: studentEmail, password: studentPwd, role: 'estudante', nome: newEstudante.nome });
 
           // Auto-inscrição obrigatória nas disciplinas do 1º período em lote (Regra 8.3)
           if (studentForm.curso_id) {
@@ -8732,7 +8702,7 @@ export default function TenantPortal({
           };
           await setDoc(doc(db, 'users', editingItem.id), updatedUserData, { merge: true });
           if (cleanedUserEmail && userForm.senha_temporaria) {
-            await registerUserInFirebaseAuth(cleanedUserEmail, userPwd);
+            await provisionCredentials({ email: cleanedUserEmail, password: userPwd, role: userForm.tipo, nome: userForm.nome });
           }
           setTenantUsers((prev: any) => prev.map((u: any) => u.id === editingItem.id ? { ...u, ...updatedUserData } : u));
           try {
@@ -8758,11 +8728,11 @@ export default function TenantPortal({
           };
           await setDoc(doc(db, 'users', userGenId), newUser);
           if (cleanedUserEmail) {
-            await registerUserInFirebaseAuth(cleanedUserEmail, userPwd);
+            await provisionCredentials({ email: cleanedUserEmail, password: userPwd, role: userForm.tipo, nome: userForm.nome });
           }
           void (async () => {
             try {
-              const idToken = await import('../lib/firebase').then(m => m.auth.currentUser?.getIdToken()).catch(() => '');
+              const idToken = await import('../lib/session').then(m => m.auth.currentUser?.getIdToken()).catch(() => '');
               await fetch(`/api/mobile/tokens/users/${encodeURIComponent(userGenId)}/generate`, {
                 method: 'POST',
                 headers: {
@@ -15837,7 +15807,6 @@ export default function TenantPortal({
                     oscillator.start();
                     oscillator.stop(audioCtx.currentTime + 0.12);
                   } catch (e) {
-                    console.log("AudioContext blocked/unsupported:", e);
                   }
                 };
 
@@ -17278,7 +17247,7 @@ export default function TenantPortal({
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          Todas as contas de utilizadores são cadastradas e sincronizadas no autenticação do SGE.
+                          As contas de acesso são criadas no servidor, com palavra-passe temporária de primeiro acesso.
                         </p>
                       </div>
                       {renderModuleRefreshButton('Utilizadores')}
@@ -17289,7 +17258,7 @@ export default function TenantPortal({
                         onClick={async () => {
                           setIsProvisioningMobileTokens(true);
                           try {
-                            const idToken = await import('../lib/firebase').then(m => m.auth.currentUser?.getIdToken()).catch(() => '');
+                            const idToken = await import('../lib/session').then(m => m.auth.currentUser?.getIdToken()).catch(() => '');
                             const res = await fetch('/api/mobile/tokens/provision-all', {
                               method: 'POST',
                               headers: {
@@ -17317,15 +17286,6 @@ export default function TenantPortal({
                       >
                         <Smartphone className="w-3.5 h-3.5 text-indigo-400" />
                         {isProvisioningMobileTokens ? 'Gerando Tokens...' : 'Gerar Tokens Mobile'}
-                      </button>
-
-                      <button
-                        onClick={handleSyncAllUsersToFirebase}
-                        disabled={isSyncingAuth}
-                        className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs py-2 px-3.5 rounded-lg flex items-center gap-1.5 cursor-pointer shadow-sm transition-all"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        {isSyncingAuth ? 'Sincronizando...' : 'Verificar contas'}
                       </button>
 
                       {isLimitReached('max_usuarios', tenantUsers.length) ? (

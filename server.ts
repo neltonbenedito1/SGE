@@ -2027,7 +2027,7 @@ let ai: GoogleGenAI | null = null;
 if (apiKey) {
   ai = new GoogleGenAI({
     apiKey,
-    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    httpOptions: { headers: { "User-Agent": "sge-server" } },
   });
 }
 

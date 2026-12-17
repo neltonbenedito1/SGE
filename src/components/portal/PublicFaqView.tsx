@@ -14,7 +14,7 @@ import {
   HelpCircle,
   Lock,
 } from 'lucide-react';
-import { auth } from '../../lib/firebase';
+import { auth } from '../../lib/session';
 import { getCookie } from '../../lib/cookies';
 import { sanitizeHtml } from '../../lib/sanitize';
 import { useInstitutionFeatures } from '../../config/institutionTypes';

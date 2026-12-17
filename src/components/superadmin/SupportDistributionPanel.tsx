@@ -16,7 +16,7 @@ import {
   User,
   Pause,
 } from 'lucide-react';
-import { auth } from '../../lib/firebase';
+import { auth } from '../../lib/session';
 import { getCookie } from '../../lib/cookies';
 import type {
   SupportAgent,

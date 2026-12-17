@@ -5,7 +5,7 @@ import {
   Calendar, Star, FileText, ChevronRight, UserCheck, ShieldCheck, Sparkles,
   BarChart2, PieChart as PieChartIcon, Eye, Trophy, Medal, BookOpenCheck
 } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { collection, getDocs, query, where } from '../lib/db';
 import { addDoc } from '../lib/guardedFirestore';
 import { PlanoAula } from '../types';

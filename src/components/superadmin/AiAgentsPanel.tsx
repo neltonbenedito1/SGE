@@ -23,7 +23,7 @@ import {
   Terminal,
   Lock,
 } from 'lucide-react';
-import { auth } from '../../lib/firebase';
+import { auth } from '../../lib/session';
 import { getCookie } from '../../lib/cookies';
 import {
   AI_MODEL_CATALOG,
