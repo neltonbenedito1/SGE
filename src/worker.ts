@@ -9,6 +9,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import type { WebEnv } from './worker/webAuth';
+import { runDiagnostics } from './worker/diagnostics';
 import { registerWebAuthRoutes, authenticateWebUser, ensureInitialSuperAdminWeb } from './worker/webAuth';
 import { bindDb, fsGetDoc, fsSetDoc, fsPatchDoc, fsDeleteDoc, fsQueryWhereEq } from './worker/data';
 import { randomHex as randomHexWeb, sha256Hex as sha256HexWeb, safeCompare as safeCompareStrWeb } from './worker/webCrypto';
@@ -335,7 +336,7 @@ async function buildWorkerBootstrapPayload(tokenInfo: Record<string, any>, env?:
 // Liga o D1 a cada pedido e cria o super admin inicial (se configurado) no arranque do isolate.
 app.use('*', async (c, next) => {
   const path = new URL(c.req.url).pathname;
-  if (path === '/health' || path === '/ready') return next();
+  if (path === '/health' || path === '/ready' || path === '/api/health/diagnostics') return next();
   if (!bindDb(c.env?.DB)) {
     return c.json({ ok: false, code: 'db_not_configured', error: 'Binding D1 "DB" não configurado no Worker.' }, 503);
   }
@@ -344,6 +345,9 @@ app.use('*', async (c, next) => {
 });
 
 registerWebAuthRoutes(app, { verifyMobileToken: (raw, env) => verifyWorkerMobileToken(raw, env) });
+
+// Diagnóstico de configuração (apenas estados/tempos, sem valores de segredos)
+app.get('/api/health/diagnostics', async (c) => c.json(await runDiagnostics(c.env as any)));
 
 // Health check endpoints
 app.get('/health', (c) => c.json({ status: 'ok', service: 'SysEdu SGE Worker', timestamp: new Date().toISOString() }));
