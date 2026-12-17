@@ -8,7 +8,7 @@
  */
 
 import { doc, getDoc, increment, setDoc } from './db';
-import { db } from './firebase';
+import { db } from './db';
 
 export interface CourseCapacityAggregate {
   curso_id: string;

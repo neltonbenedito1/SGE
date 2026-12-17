@@ -10,7 +10,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
-import { auth } from './firebase';
+import { auth } from './session';
 import { fetchWithRetry } from './resilientFetch';
 
 export type ClientJobStatus =

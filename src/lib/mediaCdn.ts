@@ -56,7 +56,7 @@ export function resolveCdnMediaUrl(
       return target.toString();
     }
 
-    // URLs absolutos da própria origem ou Firebase Storage podem ser servidos via CDN proxy quando configurado
+    // URLs absolutos da própria origem podem ser servidos via CDN proxy quando configurado
     if (typeof window !== 'undefined') {
       const parsed = new URL(clean, window.location.origin);
       if (parsed.origin === window.location.origin) {

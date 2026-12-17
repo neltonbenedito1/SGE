@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { auth } from './firebase';
+import { auth } from './session';
 
 export const LANGUAGES = [
   { code: "pt", name: "Português", flag: "🇵🇹" },

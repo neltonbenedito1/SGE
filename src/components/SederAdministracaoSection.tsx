@@ -22,7 +22,8 @@ import {
 import { PasswordPolicyIndicator } from './PasswordPolicyIndicator';
 import { validatePasswordPolicy } from '../shared/passwordPolicy';
 import { getCookie } from '../lib/cookies';
-import { db, auth, registerUserInFirebaseAuth } from '../lib/firebase';
+import { db } from '../lib/db';
+import { auth } from '../lib/session';
 import { collection, doc, getDocs } from '../lib/db';
 import { setDoc } from '../lib/guardedFirestore';
 
@@ -184,45 +185,7 @@ export function SederAdministracaoSection({
 
     setRegLoading(true);
     try {
-      // 1. Cadastrar e autenticar obrigatoriamente no Firebase Authentication
-      try {
-        await registerUserInFirebaseAuth(cleanRegEmail, regPassword);
-      } catch (fbErr: any) {
-        console.warn('[handleRegisterSubmit Firebase Auth]', fbErr?.message);
-      }
-
-      // 2. Gravar perfil diretamente no Firebase Firestore (superusers e users)
-      const newUid = `superadmin_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const nowIso = new Date().toISOString();
-      try {
-        await setDoc(doc(db, 'superusers', newUid), {
-          uid: newUid,
-          email: cleanRegEmail,
-          nome: regNome.trim() || 'Super Administrador',
-          role: 'super_admin',
-          tipo: 'super_admin',
-          ativo: true,
-          createdAt: nowIso,
-          createdBy: currentSuperAdminEmail || 'superadmin',
-        }, { merge: true });
-
-        await setDoc(doc(db, 'users', newUid), {
-          id: newUid,
-          uid: newUid,
-          email: cleanRegEmail,
-          nome: regNome.trim() || 'Super Administrador',
-          role: 'super_admin',
-          tipo: 'super_admin',
-          tenant_id: 'super-admin',
-          ativo: true,
-          createdAt: nowIso,
-          createdBy: currentSuperAdminEmail || 'superadmin',
-        }, { merge: true });
-      } catch (fsErr: any) {
-        console.warn('[handleRegisterSubmit Firestore direct sync note]:', fsErr?.message);
-      }
-
-      // 3. Sincronizar autoritativamente com o backend
+      // O servidor cria o perfil e as credenciais (o cliente nunca grava hashes nem perfis de super admin).
       const csrfToken = getCookie('sysedu_csrf_token') || '';
       const sessId = getCookie('sysedu_session_id') || localStorage.getItem('sysedu_session_id') || '';
       const headers: Record<string, string> = {
@@ -250,7 +213,6 @@ export function SederAdministracaoSection({
             email: cleanRegEmail,
             password: regPassword,
             confirmPassword: regConfirmPassword,
-            uid: newUid,
           }),
         });
 
@@ -263,7 +225,7 @@ export function SederAdministracaoSection({
         }
 
         if (res.ok) {
-          serverMsg = data.message || `Superadministrador ${cleanRegEmail} cadastrado e autenticado com sucesso no Firebase!`;
+          serverMsg = data.message || `Superadministrador ${cleanRegEmail} cadastrado com sucesso!`;
           if (data.sessionId) {
             localStorage.setItem('sysedu_session_id', data.sessionId);
           }
@@ -276,7 +238,7 @@ export function SederAdministracaoSection({
         }
       }
 
-      setRegSuccess(serverMsg || `Superadministrador ${cleanRegEmail} cadastrado e autenticado com sucesso no Firebase!`);
+      setRegSuccess(serverMsg || `Superadministrador ${cleanRegEmail} cadastrado com sucesso!`);
       setRegNome('');
       setRegEmail('');
       setRegPassword('');
@@ -342,13 +304,6 @@ export function SederAdministracaoSection({
     setErrorMsg('');
 
     try {
-      // Registrar nova conta no Firebase Authentication
-      try {
-        await registerUserInFirebaseAuth(cleanEmail, newPassword);
-      } catch (fbErr: any) {
-        console.warn('[handleExecuteTransfer Firebase Auth]', fbErr?.message);
-      }
-
       const csrfToken = getCookie('sysedu_csrf_token') || '';
       const sessId = getCookie('sysedu_session_id') || localStorage.getItem('sysedu_session_id') || '';
       const headers: Record<string, string> = {
@@ -745,7 +700,7 @@ export function SederAdministracaoSection({
             <div className="space-y-1">
               <p className="font-bold text-amber-300">Aviso Institucional de Segurança:</p>
               <p className="text-amber-200/90 leading-relaxed">
-                Esta operação revoga o superadministrador atual e transfere o controle pleno da plataforma. Os tokens anteriores serão revogados no Firebase Authentication e a nova conta assumirá o controle de todos os tenants.
+                Esta operação revoga o superadministrador atual e transfere o controle pleno da plataforma. As sessões anteriores serão revogadas e a nova conta assumirá o controle de todos os tenants.
               </p>
             </div>
           </div>
@@ -903,7 +858,7 @@ export function SederAdministracaoSection({
                 <span>Superadministradores Registrados</span>
               </h2>
               <p className="text-xs text-slate-400 mt-1">
-                Contas com permissão de Super Admin registradas no banco de dados central e Firebase.
+                Contas com permissão de Super Admin registadas no sistema.
               </p>
             </div>
             <button
@@ -1082,7 +1037,7 @@ export function SederAdministracaoSection({
               <ul className="list-disc pl-5 space-y-1.5 text-xs text-slate-300">
                 <li>A conta atual perderá imediatamente os privilégios de superadministrador.</li>
                 <li>A sua sessão será terminada de imediato em todos os dispositivos.</li>
-                <li>Os tokens no Firebase Authentication serão revogados.</li>
+                <li>As sessões ativas do super administrador atual serão revogadas.</li>
                 <li>A nova conta passará a ser a única titular da administração principal.</li>
               </ul>
             </div>

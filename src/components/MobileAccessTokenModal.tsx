@@ -22,7 +22,7 @@ import {
   QrCode,
   Loader2,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import { auth } from '../lib/session';
 import { fetchWithRetry } from '../lib/resilientFetch';
 import { generateQrDataUrl } from '../utils/qrCodeHelper';
 import { reportSystemError } from '../lib/globalErrorHandler';

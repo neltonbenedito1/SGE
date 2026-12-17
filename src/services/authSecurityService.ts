@@ -1,4 +1,5 @@
-import { auth, db } from '../lib/firebase';
+import { db } from '../lib/db';
+import { auth } from '../lib/session';
 import {
   doc,
   getDoc,

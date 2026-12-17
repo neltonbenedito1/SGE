@@ -49,7 +49,7 @@ import {
   where 
 } from '../lib/db';
 import { setDoc, updateDoc, deleteDoc } from '../lib/guardedFirestore';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import {
   getOrFetchCached,
   buildTenantCacheKey,

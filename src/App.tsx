@@ -5,7 +5,8 @@
 
 import React, { useState, useEffect, Suspense } from 'react';
 import { createPortal } from 'react-dom';
-import { seedDatabaseIfEmpty, db, auth, registerUserInFirebaseAuth } from './lib/firebase';
+import { db } from './lib/db';
+import { auth } from './lib/session';
 import { signInWithEmailAndPassword, onAuthStateChanged, restoreSession, storeSession, clearStoredSession } from './lib/session';
 import { 
   collection, 
@@ -47,7 +48,6 @@ const MandatoryPasswordResetModal = lazyWithRetry(
 
 import { ErrorBoundary, ModuleErrorBoundary } from './components/ErrorBoundary';
 import { ModuleSkeleton } from './components/Skeletons';
-import { SysEduLogo } from './components/SysEduLogo';
 import { SamsungLoadingScreen } from './components/SamsungLoadingScreen';
 import { 
   LANGUAGES, 
@@ -61,8 +61,6 @@ import {
   Building2, 
   CreditCard, 
   Users, 
-  ShieldCheck, 
-  ArrowRight, 
   RefreshCw, 
   Plus, 
   CheckCircle2, 
@@ -117,6 +115,7 @@ import { formatSystemCurrency, useSystemCurrency } from './lib/currency';
 import { TenantRenewalModal } from './components/TenantRenewalModal';
 import { CookieBanner } from './components/CookieBanner';
 import { PasswordPolicyIndicator } from './components/PasswordPolicyIndicator';
+import { LoginScreen } from './components/auth/LoginScreen';
 import { validatePasswordPolicy } from './shared/passwordPolicy';
 import { SessionStateService } from './lib/userState';
 import { localDb, isQuotaError, markFirestoreQuotaExhausted } from './lib/localDb';
@@ -161,7 +160,6 @@ export default function App() {
   const [systemLang, setSystemLang] = useState<string>(getSystemLanguage());
   const [isLangDropdownOpen, setIsLangDropdownOpen] = useState(false);
   const [isCookiePolicyOpen, setIsCookiePolicyOpen] = useState(false);
-  const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [expiredAdminGate, setExpiredAdminGate] = useState<{
     tenant: Tenant;
     userDoc: any;
@@ -176,7 +174,7 @@ export default function App() {
     }
   }, [currentView]);
 
-  // Helper to resolve whether an authenticated Firebase user is currently an active Super Admin
+  // Resolve se o utilizador autenticado é um super administrador ativo
   const resolveClientSuperAdminProfile = async (
     uid: string,
     emailClean: string,
@@ -309,7 +307,7 @@ export default function App() {
     };
   }, []);
 
-  // Logout handler that clears client session cookies, Firebase Auth state, and server session
+  // Termina a sessão: limpa cookies, estado local e a sessão no servidor
   const handleLogout = async () => {
     try {
       const sessId = getCookie('sysedu_session_id') || localStorage.getItem('sysedu_session_id') || '';
@@ -337,7 +335,6 @@ export default function App() {
     setAuthSessionKey('anon');
     setFirstLoginResetUser(null);
     setExpiredAdminGate(null);
-    setIsLoginModalOpen(false);
     saveCurrentView('landing');
     setCurrentView('landing');
   };
@@ -457,7 +454,7 @@ export default function App() {
       });
     };
 
-    // Detectar link de reposição de senha do Firebase (?mode=resetPassword&oobCode=...)
+    // Link de reposição de palavra-passe (?mode=resetPassword&oobCode=...)
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const mode = urlParams.get('mode');
@@ -493,6 +490,23 @@ export default function App() {
   const [isCmdMenuOpen, setIsCmdMenuOpen] = useState(false);
   const [cmdSearchQuery, setCmdSearchQuery] = useState('');
   const [activeItemIndex, setActiveItemIndex] = useState(0);
+
+  // Valida a sessão guardada no arranque: um cookie antigo (por exemplo de uma instalação anterior no mesmo
+  // domínio) não pode abrir um portal sem sessão válida no servidor.
+  useEffect(() => {
+    if (!initialSession) return;
+    let cancelled = false;
+    restoreSession().then((user) => {
+      if (cancelled || user) return;
+      deleteCookie('user_session');
+      clearStoredSession();
+      saveCurrentView('landing');
+      setCurrentView('landing');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Listen for tenant deletion event to revoke session immediately
   useEffect(() => {
@@ -859,16 +873,16 @@ export default function App() {
           setForgotError(data.error || 'Nenhuma conta associada a este endereço de e-mail foi encontrada no sistema.');
           return;
         }
-        throw new Error(data.error || 'Falha ao enviar e-mail de reposição pelo Firebase.');
+        throw new Error(data.error || 'Falha ao enviar o código de verificação.');
       }
 
       setForgotOtpRequested(true);
       setForgotSuccess(
         data.message ||
-          'E-mail de reposição enviado pelo Firebase Authentication! Verifique a sua caixa de entrada e clique no link ou cole o código (oobCode) recebido.'
+          'Enviámos um código de verificação para o seu e-mail. Introduza-o abaixo com a nova palavra-passe.'
       );
     } catch (err: any) {
-      setForgotError(err?.message || 'Erro de comunicação ao solicitar reposição pelo servidor Firebase.');
+      setForgotError(err?.message || 'Erro de comunicação ao solicitar o código de verificação.');
     } finally {
       setForgotLoadingOtp(false);
     }
@@ -883,7 +897,7 @@ export default function App() {
     const codeClean = forgotOtp.trim();
 
     if (!codeClean || !forgotNewPassword) {
-      setForgotError('Introduza o código (oobCode) ou link enviado pelo Firebase e a nova palavra-passe.');
+      setForgotError('Introduza o código de verificação recebido por e-mail e a nova palavra-passe.');
       return;
     }
 
@@ -906,7 +920,6 @@ export default function App() {
         body: JSON.stringify({
           email: emailClean || undefined,
           otp: codeClean,
-          oobCode: codeClean,
           newPassword: forgotNewPassword,
           confirmPassword: forgotConfirmPassword,
         }),
@@ -917,7 +930,7 @@ export default function App() {
         throw new Error(data.error || 'Falha ao redefinir a palavra-passe.');
       }
 
-      setForgotSuccess(data.message || 'Palavra-passe alterada com sucesso no Firebase Authentication! Já pode iniciar sessão.');
+      setForgotSuccess(data.message || 'Palavra-passe alterada com sucesso. Já pode iniciar sessão.');
       if (data.email || emailClean) {
         setLoginEmail(data.email || emailClean);
       }
@@ -928,7 +941,6 @@ export default function App() {
         setForgotNewPassword('');
         setForgotConfirmPassword('');
         setForgotSuccess('');
-        setIsLoginModalOpen(true);
       }, 2000);
     } catch (err: any) {
       setForgotError(err.message || 'Erro ao alterar palavra-passe.');
@@ -1040,7 +1052,6 @@ export default function App() {
           setLoginEmail('');
           setLoginPassword('');
           setBootstrapConfirmPassword('');
-          setIsLoginModalOpen(false);
           saveCurrentView('superadmin');
           setCurrentView('superadmin');
           setLoginLoading(false);
@@ -1052,7 +1063,7 @@ export default function App() {
         }
       }
 
-      // 2. FLUXO PADRÃO: AUTENTICAÇÃO REAL EXCLUSIVA VIA FIREBASE AUTH
+      // 2. Fluxo padrão: autenticação no servidor
       let userCred: any;
       try {
         userCred = await signInWithEmailAndPassword(auth, emailClean, pwdClean);
@@ -1063,7 +1074,6 @@ export default function App() {
           const p = authErr.profile;
           setFirstLoginResetUser({ id: p.uid, uid: p.uid, email: p.email, nome: p.nome, tipo: p.role, role: p.role, tenant_id: p.tenant_id });
           setFirstLoginResetCurrentPassword(pwdClean);
-          setIsLoginModalOpen(false);
           setLoginLoading(false);
           return;
         }
@@ -1080,7 +1090,7 @@ export default function App() {
         return;
       }
 
-      // 3. VALIDAÇÃO DE SUPER ADMIN (FIREBASE AUTH CLAIMS & FIRESTORE)
+      // 3. Validação de super administrador
       const tokenResult = await userCred.user.getIdTokenResult(true);
       const claims = tokenResult.claims;
 
@@ -1116,7 +1126,6 @@ export default function App() {
         setAuthSessionKey(`${userCred.user.uid}_super_admin_super-admin_${loginTs}`);
         setLoginEmail('');
         setLoginPassword('');
-        setIsLoginModalOpen(false);
         saveCurrentView('superadmin');
         setCurrentView('superadmin');
         setLoginLoading(false);
@@ -1198,7 +1207,6 @@ export default function App() {
         }
 
         if (userDocData.requer_alteracao_senha || userDocData.mustChangePassword) {
-          setIsLoginModalOpen(false);
           setFirstLoginResetUser(userDocData);
           setFirstLoginResetCurrentPassword(pwdClean);
           setLoginLoading(false);
@@ -1223,7 +1231,6 @@ export default function App() {
         setAuthSessionKey(`${userDocData.id}_suporte_${supTenant}_${supTs}`);
         setLoginEmail('');
         setLoginPassword('');
-        setIsLoginModalOpen(false);
         saveCurrentView('superadmin');
         setCurrentView('superadmin');
         setLoginLoading(false);
@@ -1256,7 +1263,6 @@ export default function App() {
       }
 
       if (userDocData.requer_alteracao_senha || userDocData.mustChangePassword) {
-        setIsLoginModalOpen(false);
         setFirstLoginResetUser(userDocData);
         setFirstLoginResetCurrentPassword(pwdClean);
         setLoginLoading(false);
@@ -1276,7 +1282,7 @@ export default function App() {
         tenant_id: targetTenantId
       });
 
-      // Synchronize with server-side HttpOnly session cookie using Firebase ID Token
+      // Repõe a sessão emitida pelo servidor
       await syncServerSessionWithIdToken(userCred.user);
 
       if (userDocData.language) {
@@ -1297,7 +1303,6 @@ export default function App() {
       saveLastAction(`Login realizado: ${emailClean}`);
       setLoginEmail('');
       setLoginPassword('');
-      setIsLoginModalOpen(false);
 
       if (isTenantSubscriptionExpired(matchedTenant) && isInstitutionAdminRole(targetRole)) {
         setExpiredAdminGate({
@@ -1393,7 +1398,6 @@ export default function App() {
       setConfirmFirstPassword('');
       setLoginEmail('');
       setLoginPassword('');
-      setIsLoginModalOpen(false);
 
       if (!isSupportUser && isInstitutionAdminRole(resetRole)) {
         try {
@@ -1425,11 +1429,9 @@ export default function App() {
     }
   }
 
-  // Initialize and Seed Database in background
+  // Carrega tenants e planos em segundo plano
   async function initApp() {
     try {
-      await seedDatabaseIfEmpty();
-      
       // Load current Tenants and Plans in parallel using L1/L2 reference cache (SWR)
       const [tenantsList, plansList] = await Promise.all([
         getOrFetchCached<Tenant[]>({
@@ -1783,241 +1785,47 @@ export default function App() {
         <StripeCheckoutStatus />
       </Suspense>
 
-      {/* VIEW: INÍCIO = JANELA DE LOGIN (sem página institucional) */}
+      {/* Início: janela de login */}
       {currentView === 'landing' && (
-        <div className={`fixed inset-0 -z-0 ${activeTheme === 'theme-dark' ? 'bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950' : 'bg-gradient-to-br from-slate-100 via-white to-blue-50'}`} />
-      )}
-
-      {/* LOGIN & SIGN-UP POPUP MODAL (OPENED VIA  LOGIN / SIGN-UP) */}
-      {currentView === 'landing' && (
-        <div className="fixed inset-0 z-[9980] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-in fade-in duration-300">
-          <div className={`relative max-w-2xl w-full ${activeTheme === 'theme-dark' ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900 shadow-2xl'} rounded-3xl border shadow-2xl p-6 md:p-10 space-y-6 transition-all duration-300 my-auto animate-in zoom-in-95 duration-200 ring-1 ring-white/10 overflow-hidden`}>
-            
-            {/* Header with Title and Sign-up Button */}
-            <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b ${activeTheme === 'theme-dark' ? 'border-slate-800' : 'border-slate-200'} pb-5`}>
-              <div className="space-y-3">
-                <SysEduLogo variant={activeTheme === 'theme-dark' ? "negative" : "full"} size={38} />
-                <h1 className={`text-xl font-extrabold ${activeTheme === 'theme-dark' ? 'text-white' : 'text-slate-900'} tracking-tight font-sans`}>
-                  {translate("Portal de Acesso Educacional", systemLang)}
-                </h1>
-                <p className={`${activeTheme === 'theme-dark' ? 'text-slate-400' : 'text-slate-600'} text-xs mt-1 leading-relaxed`}>
-                  {translate("Sistema SaaS multi-tenant. Faça o login único abaixo ou registre sua própria escola.", systemLang)}
-                </p>
-              </div>
-              
-              <button 
-                onClick={() => {
-                  setOnboardingPreRegisteredNotice(null);
-                  setOnboardingError(null);
-                  setOnboardingForm({ ...INITIAL_ONBOARDING_FORM, plano_id: plans[0]?.id || 'plano-basico' });
-                  setIsOnboardingModalOpen(true);
-                }}
-                className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-blue-600/30 cursor-pointer shrink-0"
-              >
-                <Plus className="w-4 h-4" /> {translate("Registrar Escola (Sign-up)", systemLang)}
-              </button>
-            </div>
-
-            {/* Mode selection tabs: SÓ EXIBE SE NÃO HOUVER SUPERADMIN CADASTRADO NO SISTEMA */}
-            {bootstrapStatus && !bootstrapStatus.initialized && bootstrapStatus.allowsBootstrap && (
-              <div className="flex items-center gap-2 border-b border-slate-700/20 pb-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsBootstrapMode(false);
-                    setLoginError('');
-                  }}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    !isBootstrapMode
-                      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {translate("Autenticação Normal", systemLang)}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLoginError('');
-                    setIsBootstrapMode(true);
-                  }}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                    isBootstrapMode
-                      ? 'bg-gradient-to-r from-amber-600 to-indigo-600 text-white shadow-md shadow-amber-600/30'
-                      : 'text-amber-500 hover:text-amber-400'
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Cadastrar Primeiro Superadministrador</span>
-                </button>
-              </div>
-            )}
-
-            {/* Main Login or Bootstrap Card */}
-            <div className={`${activeTheme === 'theme-dark' ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50 border-slate-200'} p-6 rounded-2xl border shadow-sm space-y-5`}>
-              <div className={`border-b ${activeTheme === 'theme-dark' ? 'border-slate-800' : 'border-slate-200'} pb-3 flex justify-between items-center gap-2`}>
-                <div>
-                  <h3 className={`font-bold font-sans ${activeTheme === 'theme-dark' ? 'text-white' : 'text-slate-900'} text-sm flex items-center gap-2`}>
-                    {isBootstrapMode ? (
-                      <>
-                        <ShieldCheck className="w-4 h-4 text-amber-500" />
-                        <span>Definição do Superadministrador (Bootstrap)</span>
-                      </>
-                    ) : (
-                      translate("Acesso Unificado ao Sistema", systemLang)
-                    )}
-                  </h3>
-                  <p className={`${activeTheme === 'theme-dark' ? 'text-slate-400' : 'text-slate-600'} text-[11px] mt-0.5`}>
-                    {isBootstrapMode
-                      ? "O sistema está sem superadministrador configurado. Introduza os dados para definir o primeiro superadministrador."
-                      : translate("Informe suas credenciais para ser redirecionado automaticamente.", systemLang)
-                    }
-                  </p>
-                </div>
-                {bootstrapStatus && !bootstrapStatus.initialized && bootstrapStatus.allowsBootstrap && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsBootstrapMode(!isBootstrapMode);
-                      setLoginError('');
-                    }}
-                    className="text-[11px] font-bold text-amber-500 hover:text-amber-400 underline cursor-pointer shrink-0 ml-2"
-                  >
-                    {isBootstrapMode ? "Ir para Login Normal" : "Cadastrar Superadmin"}
-                  </button>
-                )}
-              </div>
-
-              {loginError && (
-                <div className="bg-rose-950/40 border border-rose-800 text-rose-300 p-3 rounded-xl text-xs leading-relaxed font-semibold">
-                  {translate(loginError, systemLang)}
-                </div>
-              )}
-
-              <form onSubmit={handleLogin} className="space-y-4">
-                {isBootstrapMode && (
-                  <div>
-                    <label className={`block text-[10px] font-bold ${activeTheme === 'theme-dark' ? 'text-slate-400' : 'text-slate-600'} uppercase tracking-wider mb-1`}>
-                      Nome Completo do Superadministrador
-                    </label>
-                    <input 
-                      type="text"
-                      value={bootstrapNome}
-                      onChange={(e) => setBootstrapNome(e.target.value)}
-                      placeholder="Ex: Nelton Benedito"
-                      className={`w-full ${activeTheme === 'theme-dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'} border rounded-lg p-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all`}
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className={`block text-[10px] font-bold ${activeTheme === 'theme-dark' ? 'text-slate-400' : 'text-slate-600'} uppercase tracking-wider mb-1`}>
-                    {isBootstrapMode ? 'E-mail do Novo Superadministrador *' : translate("Endereço de E-mail", systemLang)}
-                  </label>
-                  <input 
-                    type="email"
-                    required
-                    value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder={isBootstrapMode ? "superadmin@escola.edu.mz" : "nome@dominio.edu ou admin@escola.com"}
-                    className={`w-full ${activeTheme === 'theme-dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'} border rounded-lg p-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all`}
-                  />
-                </div>
-
-                <div>
-                  <label className={`block text-[10px] font-bold ${activeTheme === 'theme-dark' ? 'text-slate-400' : 'text-slate-600'} uppercase tracking-wider mb-1`}>
-                    {isBootstrapMode ? 'Senha do Superadministrador (Mín. 12 Caracteres) *' : translate("Senha de Acesso", systemLang)}
-                  </label>
-                  <input 
-                    type="password"
-                    required
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="••••••••••••"
-                    className={`w-full ${activeTheme === 'theme-dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'} border rounded-lg p-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all`}
-                  />
-                  {isBootstrapMode && (
-                    <PasswordPolicyIndicator password={loginPassword} userEmail={loginEmail} />
-                  )}
-                  {!isBootstrapMode && (
-                    <div className="flex justify-end pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsForgotPasswordOpen(true);
-                          setForgotEmail(loginEmail || '');
-                          setForgotError('');
-                          setForgotSuccess('');
-                          setForgotOtp('');
-                          setForgotNewPassword('');
-                          setForgotConfirmPassword('');
-                          setForgotOtpRequested(false);
-                        }}
-                        className="text-[11px] font-bold text-indigo-400 hover:text-indigo-300 hover:underline cursor-pointer transition-colors flex items-center gap-1"
-                      >
-                        <KeyRound className="w-3 h-3" />
-                        <span>Esqueci a Palavra-Passe?</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {isBootstrapMode && (
-                  <div>
-                    <label className={`block text-[10px] font-bold ${activeTheme === 'theme-dark' ? 'text-slate-400' : 'text-slate-600'} uppercase tracking-wider mb-1`}>
-                      Confirmar Senha do Superadministrador *
-                    </label>
-                    <input 
-                      type="password"
-                      required
-                      value={bootstrapConfirmPassword}
-                      onChange={(e) => setBootstrapConfirmPassword(e.target.value)}
-                      placeholder="••••••••••••"
-                      className={`w-full ${activeTheme === 'theme-dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'} border rounded-lg p-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all`}
-                    />
-                  </div>
-                )}
-
-                <button 
-                  type="submit"
-                  disabled={loginLoading}
-                  className={`w-full ${isBootstrapMode ? 'bg-gradient-to-r from-amber-600 to-indigo-600 hover:from-amber-500 hover:to-indigo-500' : 'bg-blue-600 hover:bg-blue-500'} disabled:opacity-50 text-white font-bold text-xs py-2.5 rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-blue-600/30 cursor-pointer`}
-                >
-                  {loginLoading ? '...' : isBootstrapMode ? 'Registrar Primeiro Superadministrador' : translate("Autenticar e Entrar", systemLang)} <ArrowRight className="w-4 h-4" />
-                </button>
-
-                <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-1 text-[11px] text-slate-500">
-                  <span className="text-[10px] text-slate-400">SysEdu Core Security Layer &bull; PBKDF2-SHA512</span>
-                </div>
-              </form>
-            </div>
-
-            {/* Bottom Invitation Prompt */}
-            <div className={`flex flex-col sm:flex-row items-center justify-between text-xs ${activeTheme === 'theme-dark' ? 'text-slate-400 bg-slate-950/60 border-slate-800' : 'text-slate-600 bg-slate-50 border-slate-200'} p-3.5 rounded-xl border gap-2`}>
-              <span>Deseja cadastrar uma nova instituição de ensino?</span>
-              <button
-                onClick={() => {
-                  setOnboardingPreRegisteredNotice(null);
-                  setOnboardingError(null);
-                  setOnboardingForm({ ...INITIAL_ONBOARDING_FORM, plano_id: plans[0]?.id || 'plano-basico' });
-                  setIsOnboardingModalOpen(true);
-                }}
-                className="text-blue-500 hover:text-blue-600 font-bold underline transition-colors cursor-pointer"
-              >
-                Registar Instituição
-              </button>
-            </div>
-
-            {/* Footer */}
-            <div className={`text-center text-xs ${activeTheme === 'theme-dark' ? 'text-slate-500 border-slate-800' : 'text-slate-400 border-slate-200'} pt-2 border-t`}>
-              Nelton Benedito • MVP Sistema SaaS Educacional Multi-Contas
-              <div className="mt-2 flex items-center justify-center gap-4">
-                <button type="button" onClick={() => setIsCookiePolicyOpen(true)} className="underline hover:text-blue-500 cursor-pointer">Política de Cookies</button>
-                <button type="button" onClick={() => handleThemeChange(activeTheme === 'theme-dark' ? 'theme-slate' : 'theme-dark')} className="underline hover:text-blue-500 cursor-pointer">{activeTheme === 'theme-dark' ? 'Tema claro' : 'Tema escuro'}</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <LoginScreen
+          isDark={activeTheme === 'theme-dark'}
+          t={(text) => translate(text, systemLang)}
+          email={loginEmail}
+          password={loginPassword}
+          onEmailChange={setLoginEmail}
+          onPasswordChange={setLoginPassword}
+          onSubmit={handleLogin}
+          loading={loginLoading}
+          error={loginError}
+          canBootstrap={Boolean(bootstrapStatus && !bootstrapStatus.initialized && bootstrapStatus.allowsBootstrap)}
+          bootstrapMode={isBootstrapMode}
+          onBootstrapModeChange={(enabled) => {
+            setLoginError('');
+            setIsBootstrapMode(enabled);
+          }}
+          bootstrapName={bootstrapNome}
+          onBootstrapNameChange={setBootstrapNome}
+          bootstrapConfirm={bootstrapConfirmPassword}
+          onBootstrapConfirmChange={setBootstrapConfirmPassword}
+          onForgotPassword={() => {
+            setIsForgotPasswordOpen(true);
+            setForgotEmail(loginEmail || '');
+            setForgotError('');
+            setForgotSuccess('');
+            setForgotOtp('');
+            setForgotNewPassword('');
+            setForgotConfirmPassword('');
+            setForgotOtpRequested(false);
+          }}
+          onRegisterInstitution={() => {
+            setOnboardingPreRegisteredNotice(null);
+            setOnboardingError(null);
+            setOnboardingForm({ ...INITIAL_ONBOARDING_FORM, plano_id: plans[0]?.id || 'plano-basico' });
+            setIsOnboardingModalOpen(true);
+          }}
+          onOpenCookiePolicy={() => setIsCookiePolicyOpen(true)}
+          onToggleTheme={() => handleThemeChange(activeTheme === 'theme-dark' ? 'theme-slate' : 'theme-dark')}
+        />
       )}
 
       {/* POPUP MODAL: ESQUECI PALAVRA-PASSE (PORTAL OVERLAY) */}
@@ -2068,7 +1876,7 @@ export default function App() {
             {/* Form */}
             <form onSubmit={handleVerifyAndResetPassword} className="space-y-4">
               
-              {/* 1. Introdução de E-mail & Botão para enviar link/código Firebase */}
+              {/* 1. E-mail e envio do código de verificação */}
               <div>
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
                   Endereço de E-mail Institucional *
@@ -2100,21 +1908,21 @@ export default function App() {
                   </button>
                 </div>
                 <p className="text-[10px] text-slate-500 mt-1">
-                  O Firebase enviará um e-mail com link/código (oobCode) de reposição para a sua conta.
+                  Enviaremos um código de 6 dígitos para o e-mail da sua conta.
                 </p>
               </div>
 
-              {/* 2. Campo para introduzir o código oobCode, link Firebase ou OTP */}
+              {/* 2. Código de verificação */}
               <div>
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                  Código Firebase (oobCode), Link Recebido ou OTP *
+                  Código de verificação *
                 </label>
                 <input
                   type="text"
                   required
                   value={forgotOtp}
                   onChange={(e) => setForgotOtp(e.target.value)}
-                  placeholder="Cole o código (oobCode) ou o link completo do e-mail"
+                  placeholder="000000"
                   className={`w-full ${activeTheme === 'theme-dark' ? 'bg-slate-950 border-slate-800 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'} border rounded-xl p-2.5 text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500`}
                 />
               </div>
@@ -2177,7 +1985,6 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setIsForgotPasswordOpen(false);
-                    setIsLoginModalOpen(true);
                   }}
                   className="text-[11px] text-slate-400 hover:text-slate-200 underline cursor-pointer"
                 >
@@ -2224,7 +2031,6 @@ export default function App() {
             setFirstLoginResetUser(null);
             setLoginEmail('');
             setLoginPassword('');
-            setIsLoginModalOpen(false);
             const nextView = isSupportUser ? 'superadmin' : 'tenant';
             saveCurrentView(nextView);
             setCurrentView(nextView);

@@ -5,7 +5,7 @@
  */
 
 import { doc, setDoc, addDoc, collection, updateDoc } from './db';
-import { db } from './firebase';
+import { db } from './db';
 import { Tenant, Plano, Pagamento, LogAdmin, SmtpConfig, Notificacao } from '../types';
 
 // Local storage keys
@@ -244,7 +244,6 @@ export async function syncLocalDataToFirestore(): Promise<{
       await setDoc(doc(db, 'tenants', tenant.id), tenant);
       localDb.deleteTenant(tenant.id);
       result.tenantsSynced++;
-      console.log(`[Sync] Tenant ${tenant.id} successfully synced and removed from temp DB.`);
     } catch (e: any) {
       if (isQuotaError(e)) {
         markFirestoreQuotaExhausted();
@@ -262,7 +261,6 @@ export async function syncLocalDataToFirestore(): Promise<{
       await setDoc(doc(db, 'users', user.id), user);
       localDb.deleteUser(user.id);
       result.usersSynced++;
-      console.log(`[Sync] User ${user.id} successfully synced and removed from temp DB.`);
     } catch (e: any) {
       if (isQuotaError(e)) {
         markFirestoreQuotaExhausted();
@@ -280,7 +278,6 @@ export async function syncLocalDataToFirestore(): Promise<{
       await setDoc(doc(db, 'configuracoes', config.id), config);
       localDb.deleteConfig(config.id);
       result.configsSynced++;
-      console.log(`[Sync] Configuration ${config.id} successfully synced and removed from temp DB.`);
     } catch (e: any) {
       if (isQuotaError(e)) {
         markFirestoreQuotaExhausted();
@@ -298,7 +295,6 @@ export async function syncLocalDataToFirestore(): Promise<{
       await setDoc(doc(db, 'log_admins', log.id), log);
       localDb.deleteLog(log.id);
       result.logsSynced++;
-      console.log(`[Sync] Admin Log ${log.id} successfully synced and removed from temp DB.`);
     } catch (e: any) {
       if (isQuotaError(e)) {
         markFirestoreQuotaExhausted();
@@ -316,7 +312,6 @@ export async function syncLocalDataToFirestore(): Promise<{
       await setDoc(doc(db, 'notificacoes', notif.id), notif);
       localDb.deleteNotification(notif.id);
       result.notificationsSynced++;
-      console.log(`[Sync] Notification ${notif.id} successfully synced and removed from temp DB.`);
     } catch (e: any) {
       if (isQuotaError(e)) {
         markFirestoreQuotaExhausted();
@@ -334,7 +329,6 @@ export async function syncLocalDataToFirestore(): Promise<{
       await setDoc(doc(db, 'pagamentos', payment.id), payment);
       localDb.deletePayment(payment.id);
       result.paymentsSynced++;
-      console.log(`[Sync] Payment ${payment.id} successfully synced and removed from temp DB.`);
     } catch (e: any) {
       if (isQuotaError(e)) {
         markFirestoreQuotaExhausted();
@@ -354,7 +348,6 @@ export async function syncLocalDataToFirestore(): Promise<{
         localDb.deleteSmtpConfig(smtp.id);
       }
       result.smtpConfigsSynced++;
-      console.log(`[Sync] SMTP Config ${smtp.id} successfully synced.`);
     } catch (e: any) {
       if (isQuotaError(e)) {
         markFirestoreQuotaExhausted();
@@ -372,7 +365,6 @@ export async function syncLocalDataToFirestore(): Promise<{
       await setDoc(doc(db, 'planos', plan.id), plan);
       localDb.deletePlan(plan.id);
       result.plansSynced++;
-      console.log(`[Sync] Plan ${plan.id} successfully synced and removed from temp DB.`);
     } catch (e: any) {
       if (isQuotaError(e)) {
         markFirestoreQuotaExhausted();

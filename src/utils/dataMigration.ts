@@ -5,7 +5,7 @@
  * Padronização Global: Valores de Catálogo, Tipos de Dados e Níveis de Ensino
  */
 
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { collection, getDocs, doc, writeBatch, query, where } from '../lib/db';
 
 export interface MigrationOptions {

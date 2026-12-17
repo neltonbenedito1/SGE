@@ -10,7 +10,7 @@ import {
   TrendingDown, Clock, History, UserCheck, RefreshCw, FileSpreadsheet,
   Activity, BookOpenCheck, ShieldCheck, HelpCircle, FileCheck, DoorOpen, Layers, Building
 } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { collection, getDocs, query, orderBy, limit, where, QueryDocumentSnapshot, DocumentData } from '../lib/db';
 import { addDoc } from '../lib/guardedFirestore';
 import { ActividadePendente, PlanoAula } from '../types';
@@ -180,7 +180,7 @@ export function AnalyticsModule({
     return new Date().toISOString().split('T')[0];
   });
 
-  // --- EXTRA FIREBASE STATES ---
+  // --- ESTADOS ADICIONAIS ---
   const [monthlyReports, setMonthlyReports] = useState<MonthlyReport[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [auditCursor, setAuditCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);

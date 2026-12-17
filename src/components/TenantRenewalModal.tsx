@@ -16,7 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { collection, getDocs, limit, query } from '../lib/db';
-import { auth, db } from '../lib/firebase';
+import { db } from '../lib/db';
+import { auth } from '../lib/session';
 import { formatSystemCurrency, useSystemCurrency } from '../lib/currency';
 import { getCurrencyInfo } from '../lib/currency';
 import { getSubscriptionExpiryDateString } from '../lib/subscriptionUtils';

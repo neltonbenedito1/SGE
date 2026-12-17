@@ -580,6 +580,65 @@ export function registerWebAuthRoutes<E extends WebEnv>(app: Hono<{ Bindings: E 
     return c.json({ success: true, uid, message: 'Usuário criado com sucesso com redefinição de senha obrigatória no primeiro acesso.' });
   });
 
+  /**
+   * Define (ou repõe) as credenciais de acesso de um utilizador da instituição, identificado pelo e-mail.
+   * Usado quando admin/direção cadastram docentes, estudantes e utilizadores: o perfil é gravado pelo cliente
+   * e as credenciais (hash da palavra-passe) só podem ser definidas aqui, no servidor.
+   */
+  app.post('/api/auth/credentials/provision', async (c) => {
+    const { session, viaBearer } = await resolveCaller(c);
+    if (!session) return c.json({ error: 'Sessão necessária.' }, 401);
+    if (session.must_reset_password) return c.json({ error: 'Redefinição de senha obrigatória.' }, 403);
+    if (!csrfOk(c, viaBearer)) return c.json({ error: 'Falha de validação CSRF.' }, 403);
+    const caller = session.role;
+    if (!(isSuperRole(caller) || caller === 'tenant_admin' || caller === 'admin' || caller === 'director')) {
+      return c.json({ error: 'Permissão insuficiente.' }, 403);
+    }
+    const b: any = await c.req.json().catch(() => ({}));
+    const email = String(b?.email || '').trim().toLowerCase();
+    const password = String(b?.password || '');
+    const role = String(b?.role || 'estudante');
+    const nome = String(b?.nome || '').trim().slice(0, 120);
+    const tenantId = isSuperRole(caller) ? String(b?.targetTenantId || '').trim() : session.tenantId;
+    if (!EMAIL_RE.test(email) || email.length > 120) return c.json({ code: 'invalid_input', error: 'E-mail inválido.' }, 400);
+    if (!tenantId || tenantId.length > 128) return c.json({ code: 'invalid_input', error: 'Instituição não indicada.' }, 400);
+    // Os cargos são categorias definidas por instituição; só os perfis de plataforma ficam reservados.
+    if (!/^[a-z][a-z0-9_-]{1,39}$/.test(role) || isSuperRole(role) || (role === 'suporte' && !isSuperRole(caller))) {
+      return c.json({ code: 'invalid_input', error: 'Perfil inválido.' }, 400);
+    }
+    const pol = validatePasswordPolicy(password, email);
+    if (!pol.valid) return c.json({ code: 'invalid_input', error: pol.errors[0] || 'Palavra-passe fraca.' }, 400);
+
+    if ((await findByEmail('superusers', email, 1)).length) return c.json({ error: 'Este e-mail pertence a um super administrador.' }, 403);
+    const existing = (await findByEmail('users', email, 1))[0];
+    if (existing && String(existing.tenant_id || existing.tenantId || '') !== tenantId) {
+      return c.json({ error: 'Este e-mail já está em uso noutra instituição.' }, 409);
+    }
+    if (existing && (existing.role === 'super_admin' || existing.tipo === 'super_admin')) {
+      return c.json({ error: 'Operação não permitida para este perfil.' }, 403);
+    }
+    if (existing && String(existing.id) === session.userId) {
+      return c.json({ error: 'Para alterar a sua própria palavra-passe utilize a opção "Alterar palavra-passe".' }, 403);
+    }
+
+    const uid = existing ? String(existing.id) : 'usr_' + randomHex(12);
+    const salt = randomHex(16);
+    const hash = await hashPasswordPBKDF2(password, salt);
+    const now = FieldValue.serverTimestamp();
+    const credentials = { passwordHash: hash, salt, mustChangePassword: true, requer_alteracao_senha: true, updatedAt: now };
+    if (existing) {
+      await firestore.collection('users').doc(uid).set(credentials, { merge: true });
+      await revokeAllUserSessions(uid);
+    } else {
+      await firestore.collection('users').doc(uid).set({
+        id: uid, uid, email, nome: nome || email, tipo: role, role, tenant_id: tenantId, tenantId, ativo: true,
+        ...credentials, created_by: session.userId, createdAt: now,
+      });
+    }
+    await audit({ actor_id: session.userId, actor_email: session.email, actor_role: caller, action: existing ? 'update' : 'create', entity: 'UserCredentials', entity_id: uid, tenant_id: tenantId, metadata: { email, role } });
+    return c.json({ success: true, uid });
+  });
+
   app.post('/api/superadmin/create-admin', async (c) => {
     const { session, viaBearer } = await resolveCaller(c);
     const status = await getBootstrapStatus();

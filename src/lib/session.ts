@@ -2,10 +2,10 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Sessão própria do SysEdu (substitui o Firebase Auth no cliente).
+ * Sessão própria do SysEdu (autenticação no cliente).
  * - Login por POST /api/auth/login → token de sessão (`st1.…`) + CSRF + cookies httpOnly.
  * - O token de sessão é usado como "idToken": `Authorization: Bearer <token>` funciona em todas as rotas.
- * - Expõe um objeto `auth` com a mesma forma essencial do Firebase Auth (currentUser, onAuthStateChanged,
+ * - Expõe um objeto `auth` com a forma essencial de um cliente de autenticação (currentUser, onAuthStateChanged,
  *   signOut) para que o resto da aplicação continue a funcionar sem reescrita.
  */
 
@@ -142,7 +142,7 @@ export function clearStoredSession() {
   safeDel(CSRF_KEY);
 }
 
-/** Login por e-mail/palavra-passe. Lança AuthError com códigos compatíveis com o Firebase. */
+/** Login por e-mail/palavra-passe. Lança AuthError com códigos `auth/*` estáveis. */
 export async function signInWithEmailAndPassword(_auth: unknown, email: string, password: string): Promise<{ user: SessionUser }> {
   let res: Response;
   try {
@@ -225,7 +225,7 @@ export const auth = {
 
 export function onAuthStateChanged(_auth: unknown, cb: Listener): () => void {
   listeners.add(cb);
-  // Notifica o estado atual (e tenta repor a sessão) de forma assíncrona, como o Firebase.
+  // Notifica o estado atual (e tenta repor a sessão) de forma assíncrona.
   Promise.resolve().then(async () => {
     if (!current) await restoreSession();
     if (listeners.has(cb)) cb(current);

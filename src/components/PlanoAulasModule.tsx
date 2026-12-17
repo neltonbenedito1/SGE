@@ -33,7 +33,7 @@ import {
   onSnapshot 
 } from '../lib/db';
 import { addDoc, updateDoc, deleteDoc } from '../lib/guardedFirestore';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { 
   PlanoAula, 
   Docente, 

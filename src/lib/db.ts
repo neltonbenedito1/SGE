@@ -4,7 +4,7 @@
  *
  * Cliente de base de dados (Cloudflare D1 via API do Worker).
  * Mantém a API de documentos/coleções/consultas que o código já usava (collection, doc, query, where,
- * getDocs, setDoc, writeBatch, onSnapshot...) para a migração ser mecânica, mas NÃO fala com o Firebase:
+ * getDocs, setDoc, writeBatch, onSnapshot...) para a migração ser mecânica; fala apenas com o Worker (/api/db/*):
  * todos os pedidos vão para /api/db/*, onde o servidor aplica o isolamento por tenant.
  *
  * Diferenças de comportamento face ao Firestore:

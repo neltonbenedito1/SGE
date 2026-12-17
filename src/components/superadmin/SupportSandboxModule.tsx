@@ -18,7 +18,7 @@ import {
   Building2,
 } from 'lucide-react';
 import { lazyWithRetry } from '../../lib/lazyWithRetry';
-import { auth } from '../../lib/firebase';
+import { auth } from '../../lib/session';
 import { getCookie } from '../../lib/cookies';
 import type { Tenant, TipoInstituicao } from '../../types';
 import { ModuleSkeleton } from '../Skeletons';
