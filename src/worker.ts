@@ -353,7 +353,7 @@ app.use('*', async (c, next) => {
 registerWebAuthRoutes(app, { verifyMobileToken: (raw, env) => verifyWorkerMobileToken(raw, env) });
 
 // Diagnóstico de configuração (apenas estados/tempos, sem valores de segredos)
-app.get('/api/health/diagnostics', async (c) => c.json(await runDiagnostics(c.env as any)));
+app.get('/api/health/diagnostics', async (c) => c.json(await runDiagnostics(c.env as any, new URL(c.req.url).host)));
 
 // Health check endpoints
 app.get('/health', (c) => c.json({ status: 'ok', service: 'SysEdu SGE Worker', timestamp: new Date().toISOString() }));

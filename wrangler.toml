@@ -8,6 +8,10 @@ keep_vars = true
 [observability]
 enabled = true
 
+# Permite ao diagnóstico mostrar qual versão do Worker está a responder.
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
 [assets]
 directory = "./dist"
 binding = "ASSETS"
