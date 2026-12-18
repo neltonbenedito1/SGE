@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import type { WebEnv } from './worker/webAuth';
 import { runDiagnostics } from './worker/diagnostics';
+import { ensureSessionSecret } from './worker/sessionSecret';
 import { registerWebAuthRoutes, authenticateWebUser, ensureInitialSuperAdminWeb } from './worker/webAuth';
 import { bindDb, ensureSchema, fsGetDoc, fsSetDoc, fsPatchDoc, fsDeleteDoc, fsQueryWhereEq } from './worker/data';
 import { randomHex as randomHexWeb, sha256Hex as sha256HexWeb, safeCompare as safeCompareStrWeb } from './worker/webCrypto';
@@ -346,6 +347,7 @@ app.use('*', async (c, next) => {
     console.error('[db] esquema indisponível:', e?.message || e);
     return c.json({ error: 'Base de dados indisponível. Verifique a configuração do D1.' }, 503);
   }
+  await ensureSessionSecret(c.env);
   await ensureInitialSuperAdminWeb(c.env);
   return next();
 });
