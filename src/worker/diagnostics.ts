@@ -23,8 +23,10 @@ async function step(fn: () => Promise<string | void>): Promise<Step> {
   }
 }
 
-export async function runDiagnostics(env: WebEnv & { DB?: unknown; FILES?: unknown }) {
+export async function runDiagnostics(env: WebEnv & { DB?: unknown; FILES?: unknown; CF_VERSION_METADATA?: { id?: string; tag?: string; timestamp?: string } }, host?: string) {
   const report: Record<string, unknown> = {
+    host: host || null,
+    worker: env.CF_VERSION_METADATA ? { versionId: env.CF_VERSION_METADATA.id, deployedAt: env.CF_VERSION_METADATA.timestamp } : 'sem metadados de versão',
     bindings: { DB: Boolean(env.DB), FILES: Boolean(env.FILES) },
     // Apenas nomes (nunca valores) das variáveis visíveis para este Worker em execução.
     envNames: Object.keys(env as Record<string, unknown>).sort(),
