@@ -41,7 +41,7 @@ export function LoginScreen(props: LoginScreenProps) {
   const ids = { email: useId(), password: useId(), confirm: useId(), name: useId() };
 
   const field =
-    'w-full rounded-xl border px-3.5 py-3 text-sm outline-none transition focus:ring-2 focus:ring-blue-500/60 ' +
+    'w-full rounded-xl border px-3.5 py-3 text-base outline-none sm:text-sm transition focus:ring-2 focus:ring-blue-500/60 ' +
     (isDark
       ? 'border-slate-700 bg-slate-900 text-white placeholder:text-slate-500 focus:border-blue-500'
       : 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-blue-500');
@@ -49,11 +49,11 @@ export function LoginScreen(props: LoginScreenProps) {
   const muted = isDark ? 'text-slate-400' : 'text-slate-600';
 
   return (
-    <div className={`fixed inset-0 z-[9980] grid overflow-y-auto lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] ${isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
+    <div className={`fixed inset-0 z-[9980] grid grid-cols-1 overflow-y-auto overscroll-contain lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] ${isDark ? 'bg-[#020617] text-slate-100' : 'bg-[#f8fafc] text-slate-900'}`}>
       {/* Painel institucional */}
-      <aside className="relative hidden flex-col justify-between overflow-hidden bg-gradient-to-br from-[#0D1B3D] via-[#12296b] to-[#1E66F5] p-12 text-white lg:flex">
-        <div className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-white/10 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-32 -left-16 h-96 w-96 rounded-full bg-emerald-400/15 blur-3xl" />
+      <div className="relative hidden flex-col justify-between overflow-hidden bg-gradient-to-br from-[#0D1B3D] via-[#12296b] to-[#1E66F5] p-12 text-white lg:flex">
+        <div className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full" style={{ background: 'radial-gradient(closest-side, rgba(255,255,255,0.16), transparent)' }} />
+        <div className="pointer-events-none absolute -bottom-32 -left-16 h-96 w-96 rounded-full" style={{ background: 'radial-gradient(closest-side, rgba(52,211,153,0.22), transparent)' }} />
         <SysEduLogo variant="negative" size={40} />
         <div className="relative space-y-8">
           <div className="space-y-3">
@@ -77,10 +77,10 @@ export function LoginScreen(props: LoginScreenProps) {
           </ul>
         </div>
         <p className="relative text-xs text-blue-200/80">© {new Date().getFullYear()} SysEdu</p>
-      </aside>
+      </div>
 
       {/* Formulário */}
-      <main className="flex min-h-full items-center justify-center px-5 py-10 sm:px-10">
+      <div className="flex min-h-[100dvh] items-center justify-center px-4 py-8 sm:px-10 sm:py-10 lg:min-h-full">
         <div className="w-full max-w-md space-y-7">
           <div className="lg:hidden">
             <SysEduLogo variant={isDark ? 'negative' : 'full'} size={36} />
@@ -98,7 +98,7 @@ export function LoginScreen(props: LoginScreenProps) {
           </header>
 
           {canBootstrap && (
-            <div className={`flex rounded-xl p-1 text-sm font-semibold ${isDark ? 'bg-slate-900' : 'bg-slate-200/70'}`} role="tablist">
+            <div className={`flex rounded-xl p-1 text-sm font-semibold ${isDark ? 'bg-[#0f172a]' : 'bg-[#e2e8f0]'}`} role="tablist">
               {[false, true].map((mode) => (
                 <button
                   key={String(mode)}
@@ -108,7 +108,7 @@ export function LoginScreen(props: LoginScreenProps) {
                   onClick={() => props.onBootstrapModeChange(mode)}
                   className={`flex-1 rounded-lg px-3 py-2 transition ${
                     bootstrapMode === mode
-                      ? isDark ? 'bg-slate-700 text-white shadow' : 'bg-white text-slate-900 shadow'
+                      ? isDark ? 'bg-[#334155] text-white shadow' : 'bg-[#ffffff] text-slate-900 shadow'
                       : muted
                   }`}
                 >
@@ -187,19 +187,19 @@ export function LoginScreen(props: LoginScreenProps) {
             </button>
           </form>
 
-          <div className={`flex flex-col items-start justify-between gap-2 rounded-xl border px-4 py-3 text-sm sm:flex-row sm:items-center ${isDark ? 'border-slate-800 bg-slate-900/60' : 'border-slate-200 bg-white'}`}>
+          <div className={`flex flex-col items-start justify-between gap-2 rounded-xl border px-4 py-3 text-sm sm:flex-row sm:items-center ${isDark ? 'border-slate-800 bg-[#0f172a]' : 'border-slate-200 bg-[#ffffff]'}`}>
             <span className={muted}>{t('A sua instituição ainda não está registada?')}</span>
             <button type="button" onClick={props.onRegisterInstitution} className="font-semibold text-blue-500 hover:text-blue-400">
               {t('Registar instituição')}
             </button>
           </div>
 
-          <footer className={`flex items-center justify-center gap-5 text-xs ${muted}`}>
+          <div className={`flex items-center justify-center gap-5 text-xs ${muted}`}>
             <button type="button" onClick={props.onOpenCookiePolicy} className="hover:text-blue-500">{t('Política de cookies')}</button>
             <button type="button" onClick={props.onToggleTheme} className="hover:text-blue-500">{isDark ? t('Tema claro') : t('Tema escuro')}</button>
-          </footer>
+          </div>
         </div>
-      </main>
+      </div>
     </div>
   );
 }
