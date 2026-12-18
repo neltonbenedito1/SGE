@@ -11,7 +11,7 @@ import { cors } from 'hono/cors';
 import type { WebEnv } from './worker/webAuth';
 import { runDiagnostics } from './worker/diagnostics';
 import { registerWebAuthRoutes, authenticateWebUser, ensureInitialSuperAdminWeb } from './worker/webAuth';
-import { bindDb, fsGetDoc, fsSetDoc, fsPatchDoc, fsDeleteDoc, fsQueryWhereEq } from './worker/data';
+import { bindDb, ensureSchema, fsGetDoc, fsSetDoc, fsPatchDoc, fsDeleteDoc, fsQueryWhereEq } from './worker/data';
 import { randomHex as randomHexWeb, sha256Hex as sha256HexWeb, safeCompare as safeCompareStrWeb } from './worker/webCrypto';
 
 export interface Env extends WebEnv {
@@ -339,6 +339,12 @@ app.use('*', async (c, next) => {
   if (path === '/health' || path === '/ready' || path === '/api/health/diagnostics') return next();
   if (!bindDb(c.env?.DB)) {
     return c.json({ ok: false, code: 'db_not_configured', error: 'Binding D1 "DB" não configurado no Worker.' }, 503);
+  }
+  try {
+    await ensureSchema(c.env.DB);
+  } catch (e: any) {
+    console.error('[db] esquema indisponível:', e?.message || e);
+    return c.json({ error: 'Base de dados indisponível. Verifique a configuração do D1.' }, 503);
   }
   await ensureInitialSuperAdminWeb(c.env);
   return next();

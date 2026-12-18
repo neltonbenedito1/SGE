@@ -18,9 +18,9 @@ class Stmt implements D1StatementLike {
   }
 }
 
-export function createTestD1() {
+export function createTestD1(applySchema = true) {
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../migrations/0001_init.sql'), 'utf8'));
+  if (applySchema) sqlite.exec(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../migrations/0001_init.sql'), 'utf8'));
 
   const db: D1Like & { raw: DatabaseSync; beforeBatch?: () => void } = {
     raw: sqlite,
