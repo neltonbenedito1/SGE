@@ -9,6 +9,7 @@
 import { firestore } from '../../server/db/store';
 import { bindDb, ensureSchema } from './data';
 import { getBootstrapStatus, getStartupError, type WebEnv } from './webAuth';
+import { ensureSessionSecret } from './sessionSecret';
 import { hashPasswordPBKDF2, randomHex } from './webCrypto';
 
 type Step = { ok: boolean; ms?: number; detail?: string };
@@ -41,6 +42,12 @@ export async function runDiagnostics(env: WebEnv & { DB?: unknown; FILES?: unkno
   report.schema = await step(async () => {
     await ensureSchema(env.DB as any);
     return 'esquema presente';
+  });
+  report.sessionSecret = await step(async () => {
+    const src = await ensureSessionSecret(env as any);
+    return src === 'worker'
+      ? 'segredo do Worker (SESSION_SIGNING_SECRET)'
+      : 'segredo gerado e guardado no D1 (defina SESSION_SIGNING_SECRET no Worker para o substituir)';
   });
   report.db = await step(async () => {
     const snap = await firestore.collection('planos').limit(1).get();
