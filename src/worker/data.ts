@@ -8,12 +8,38 @@
 
 import { firestore, setStoreDriver } from '../../server/db/store';
 import type { D1Like } from './dataService';
+import { SCHEMA_STATEMENTS, SEED_STATEMENTS } from './schemaSql';
 
 export function bindDb(db: D1Like | undefined | null): boolean {
   if (!db) return false;
   setStoreDriver(db);
   return true;
 }
+
+let schemaReady = false;
+let schemaPromise: Promise<void> | null = null;
+
+/**
+ * Garante que o esquema D1 existe. Se a migração ainda não foi aplicada (tabela `documents` em falta),
+ * cria o esquema e os dados iniciais. Idempotente; corre uma vez por instância do Worker.
+ */
+export async function ensureSchema(db: D1Like): Promise<void> {
+  if (schemaReady) return;
+  schemaPromise ??= (async () => {
+    try {
+      await db.batch([db.prepare('SELECT 1 FROM documents LIMIT 1').bind()]);
+    } catch (e: any) {
+      if (!/no such table/i.test(String(e?.message || e))) throw e;
+      console.warn('[db] tabela documents em falta: a aplicar o esquema inicial');
+      await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql).bind()));
+      await db.batch(SEED_STATEMENTS.map((sql) => db.prepare(sql).bind()));
+    }
+    schemaReady = true;
+  })().finally(() => { schemaPromise = null; });
+  await schemaPromise;
+}
+
+export function __resetSchemaForTests() { schemaReady = false; schemaPromise = null; }
 
 export async function fsGetDoc(collection: string, docId: string, _env?: unknown): Promise<Record<string, any> | null> {
   const snap = await firestore.collection(collection).doc(docId).get();

@@ -7,7 +7,7 @@
  */
 
 import { firestore } from '../../server/db/store';
-import { bindDb } from './data';
+import { bindDb, ensureSchema } from './data';
 import { getBootstrapStatus, getStartupError, type WebEnv } from './webAuth';
 import { hashPasswordPBKDF2, randomHex } from './webCrypto';
 
@@ -26,6 +26,8 @@ async function step(fn: () => Promise<string | void>): Promise<Step> {
 export async function runDiagnostics(env: WebEnv & { DB?: unknown; FILES?: unknown }) {
   const report: Record<string, unknown> = {
     bindings: { DB: Boolean(env.DB), FILES: Boolean(env.FILES) },
+    // Apenas nomes (nunca valores) das variáveis visíveis para este Worker em execução.
+    envNames: Object.keys(env as Record<string, unknown>).sort(),
     secrets: {
       SESSION_SIGNING_SECRET: String(env.SESSION_SIGNING_SECRET || '').length >= 32 ? 'ok' : 'em falta ou com menos de 32 caracteres',
       SUPERADMIN_EMAIL: Boolean(String(env.SUPERADMIN_EMAIL || '').trim()),
@@ -34,6 +36,10 @@ export async function runDiagnostics(env: WebEnv & { DB?: unknown; FILES?: unkno
   };
   if (!bindDb(env.DB as any)) return { ...report, db: { ok: false, detail: 'Binding D1 "DB" não configurado.' } };
 
+  report.schema = await step(async () => {
+    await ensureSchema(env.DB as any);
+    return 'esquema presente';
+  });
   report.db = await step(async () => {
     const snap = await firestore.collection('planos').limit(1).get();
     return `leitura ok (planos: ${snap.size >= 0 ? 'acessível' : '?'})`;

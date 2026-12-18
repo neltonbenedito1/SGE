@@ -22,3 +22,12 @@
 ## Ficheiros (R2)
 `PUT /api/files?name=...` (corpo = ficheiro, máx. 10 MB, tipos permitidos em `src/worker/files.ts`), `GET/DELETE /api/files/<chave>`.
 Isolado por tenant (`<tenant_id>/<id>-<nome>`). Cliente: `src/lib/files.ts`.
+
+## Resolução de problemas
+
+Abra `https://<domínio>/api/health/diagnostics` (mostra estados, nunca valores).
+
+- `secrets.* = em falta` ou `false`: as variáveis têm de estar em *Workers & Pages → <worker> → Settings → **Variables and Secrets*** (runtime).
+  As variáveis de *Settings → **Build** → Variables and secrets* só existem durante o build e **não chegam ao Worker**.
+  `envNames` lista os nomes visíveis ao Worker; confirme também que o nome do Worker é o mesmo do `wrangler.toml` (`name`).
+- `no such table: documents`: o Worker cria o esquema automaticamente no primeiro pedido; em alternativa execute `npm run db:migrate:remote`.
