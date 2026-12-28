@@ -1,0 +1,40 @@
+/* Correcções de contraste do tema claro.
+   Muitos componentes usam cores pensadas para fundo escuro; no tema claro os cartões passam a brancos
+   e esse texto ficava ilegível. Fundos de cor sólida (botões, distintivos) mantêm o texto original. */
+html[data-theme="light"] {
+  & :is(.text-white, .text-slate-100, .text-slate-200, .text-gray-100, .text-gray-200, .text-slate-300, .text-gray-300):not(:where(
+    :is([class*="bg-indigo-"], [class*="bg-blue-"], [class*="bg-emerald-"], [class*="bg-green-"], [class*="bg-red-"], [class*="bg-rose-"], [class*="bg-amber-"], [class*="bg-violet-"], [class*="bg-purple-"], [class*="bg-sky-"], [class*="bg-cyan-"], [class*="bg-teal-"], [class*="bg-orange-"]):not([class*="/1"]):not([class*="/2"]),
+    [class*="bg-gradient"], [class*="bg-linear"], [class*="bg-black"], .n8n-studio-root, .sge-map-container, button[class*="bg-slate-900"]
+  ), :where(
+    :is([class*="bg-indigo-"], [class*="bg-blue-"], [class*="bg-emerald-"], [class*="bg-green-"], [class*="bg-red-"], [class*="bg-rose-"], [class*="bg-amber-"], [class*="bg-violet-"], [class*="bg-purple-"], [class*="bg-sky-"], [class*="bg-cyan-"], [class*="bg-teal-"], [class*="bg-orange-"]):not([class*="/1"]):not([class*="/2"]) *,
+    [class*="bg-gradient"] *, [class*="bg-linear"] *, [class*="bg-black"] *, .n8n-studio-root *, .sge-map-container *, button[class*="bg-slate-900"] *
+  )) {
+    color: #1e293b !important;
+  }
+
+  /* Tons pastel (200–400) ilegíveis sobre branco */
+  & :is([class*="text-emerald-"], [class*="text-green-"], [class*="text-teal-"]):is([class*="-200"], [class*="-300"], [class*="-400"]):not(.n8n-studio-root *) { color: #065f46 !important; }
+  & :is([class*="text-indigo-"], [class*="text-violet-"], [class*="text-purple-"]):is([class*="-200"], [class*="-300"], [class*="-400"]):not(.n8n-studio-root *) { color: #4338ca !important; }
+  & :is([class*="text-amber-"], [class*="text-yellow-"], [class*="text-orange-"]):is([class*="-200"], [class*="-300"], [class*="-400"]):not(.n8n-studio-root *) { color: #92400e !important; }
+  & :is([class*="text-rose-"], [class*="text-red-"], [class*="text-pink-"]):is([class*="-200"], [class*="-300"], [class*="-400"]):not(.n8n-studio-root *) { color: #be123c !important; }
+  & :is([class*="text-sky-"], [class*="text-blue-"], [class*="text-cyan-"]):is([class*="-200"], [class*="-300"], [class*="-400"]):not(.n8n-studio-root *) { color: #075985 !important; }
+
+  /* Botões e caixas com fundo escuro translúcido */
+  & button:is([class*="bg-slate-800/"], [class*="bg-slate-900/"], [class*="bg-slate-950/"]) {
+    background-color: #f1f5f9 !important;
+    color: #0f172a !important;
+    border: 1px solid rgba(0, 0, 0, 0.14) !important;
+  }
+  & :is(div, span, li):is([class*="bg-slate-800"], [class*="bg-slate-900"], [class*="bg-slate-950"]):not(aside *):not(.n8n-studio-root):not(.n8n-studio-root *) {
+    background-color: #f1f5f9 !important;
+  }
+
+  /* Cartão do utilizador no rodapé do menu lateral */
+  & aside > div:last-child [class*="bg-indigo-9"] :is(p, span) { color: #ffffff !important; }
+
+  /* Avisos flutuantes (o cartão fica branco neste tema) */
+  & div[class*="z-[9999]"] p { color: #0f172a !important; }
+
+  /* Iniciais do utilizador sobre círculo índigo escuro */
+  & div[class*="bg-indigo-950"][class*="rounded-full"] { color: #ffffff !important; }
+}
