@@ -1,8 +1,8 @@
 /**
  * Entrada do Worker.
  *
- * As rotas da Central de Atendimento e dos Agentes (`server/routes/support*.ts`) foram escritas para
- * Express e só existiam no servidor Node, por isso em produção o painel do Super Admin recebia 404.
+ * As rotas da Central de Atendimento, dos Agentes, da FAQ e a lista de super administradores foram
+ * escritas para Express e só existiam no servidor Node, por isso em produção respondiam 404.
  * Este ficheiro monta as mesmas rotas dentro do Worker; tudo o resto segue para `src/worker.ts`.
  */
 import base from './worker';
@@ -12,7 +12,7 @@ import { ensureSessionSecret } from './worker/sessionSecret';
 type Handler = (req: any, res: any, next: (err?: unknown) => void) => unknown;
 interface Route { method: string; pattern: RegExp; keys: string[]; handlers: Handler[] }
 
-const AGENT_PATHS = /^\/api\/(superadmin\/assistant\/|webhooks\/)/;
+const BRIDGED_PATHS = /^\/api\/(superadmin\/(assistant\/|faq\/|list-admins$)|faq\/|webhooks\/)/;
 
 let routesPromise: Promise<Route[]> | null = null;
 
@@ -33,7 +33,9 @@ async function loadRoutes(env: any): Promise<Route[]> {
     import('../server/routes/supportAiRoutes'),
     import('../server/routes/supportDistributionRoutes'),
     import('../server/routes/supportAnalyticsRoutes'),
+    import('../server/routes/faqRoutes'),
   ]).finally(() => { globalThis.setInterval = nativeSetInterval; });
+  const { requireAuth, getFirestoreInstance } = await import('../server/middleware/auth');
   const routes: Route[] = [];
   const add = (method: string) => (path: string, ...handlers: Handler[]) => {
     const keys: string[] = [];
@@ -43,12 +45,34 @@ async function loadRoutes(env: any): Promise<Route[]> {
   const app = {
     get: add('GET'), post: add('POST'), put: add('PUT'), patch: add('PATCH'), delete: add('DELETE'),
   } as any;
-  const [team, tickets, ai, distribution, analytics] = modules;
+  const [team, tickets, ai, distribution, analytics, faq] = modules;
   team.registerSupportTeamRoutes(app);
   tickets.registerSupportTicketRoutes(app);
   ai.registerSupportAiRoutes(app);
   distribution.registerSupportDistributionRoutes(app);
   analytics.registerSupportAnalyticsRoutes(app);
+  faq.registerFaqRoutes(app);
+  app.get('/api/superadmin/list-admins', requireAuth, async (req: any, res: any) => {
+    if (req.user?.role !== 'super_admin' && req.user?.role !== 'superadmin') {
+      return res.status(403).json({ error: 'Acesso negado: restrito a Superadministradores.' });
+    }
+    const snap = await getFirestoreInstance().collection('superusers').limit(100).get();
+    // Só campos públicos: nunca devolver passwordHash nem salt.
+    return res.json({
+      admins: snap.docs.map((d: any) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          email: data.email,
+          nome: data.nome || 'Super Administrador',
+          role: data.role || 'super_admin',
+          ativo: data.ativo !== false,
+          createdAt: data.createdAt || null,
+          createdBy: data.createdBy || null,
+        };
+      }),
+    });
+  });
   return routes;
 }
 
@@ -63,10 +87,31 @@ function parseCookies(header: string): Record<string, string> {
   return out;
 }
 
-async function runRoute(request: Request, url: URL, route: Route, match: RegExpMatchArray): Promise<Response> {
+/**
+ * O logout e a revogação de sessões são registados pelo Worker base, que o código Express não consulta.
+ * Por isso cada token `st1.` é confirmado junto do Worker e retirado do pedido se já não for válido.
+ */
+async function validatedHeaders(request: Request, url: URL, env: any, ctx: any): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
 
+  const isValid = async (token: string) => {
+    const check = new Request(new URL('/api/auth/session/verify', url), { headers: { Authorization: `Bearer ${token}` } });
+    return (await base.fetch(check, env, ctx)).ok;
+  };
+
+  const bearer = headers.authorization?.startsWith('Bearer ') ? headers.authorization.slice(7).trim() : '';
+  if (bearer.startsWith('st1.') && !(await isValid(bearer))) delete headers.authorization;
+  const sessionHeader = headers['x-session-id'];
+  if (sessionHeader && !(await isValid(sessionHeader))) delete headers['x-session-id'];
+  const cookie = parseCookies(headers.cookie || '').sysedu_session_id;
+  if (cookie && !(await isValid(cookie))) {
+    headers.cookie = headers.cookie.split(';').filter((c) => c.split('=')[0].trim() !== 'sysedu_session_id').join(';');
+  }
+  return headers;
+}
+
+async function runRoute(request: Request, url: URL, headers: Record<string, string>, route: Route, match: RegExpMatchArray): Promise<Response> {
   const raw = ['GET', 'HEAD'].includes(request.method) ? '' : await request.text();
   let body: any = {};
   if (raw) {
@@ -116,7 +161,11 @@ async function runRoute(request: Request, url: URL, route: Route, match: RegExpM
       getHeader: (name: string) => out.get(name) ?? undefined,
       on: () => res,
       json(data: unknown) { out.set('Content-Type', 'application/json; charset=utf-8'); return finish(JSON.stringify(data)); },
-      send(data: any) { return data && typeof data === 'object' ? res.json(data) : finish(data ?? null); },
+      send(data: any) {
+        // Anexos chegam como Buffer: enviar os bytes, não a sua representação em JSON.
+        if (data instanceof Uint8Array) return finish(new Uint8Array(data));
+        return data && typeof data === 'object' ? res.json(data) : finish(data ?? null);
+      },
       end(data?: string) { return finish(data ?? null); },
     };
 
@@ -138,7 +187,7 @@ async function runRoute(request: Request, url: URL, route: Route, match: RegExpM
 export default {
   async fetch(request: Request, env: any, ctx: any): Promise<Response> {
     const url = new URL(request.url);
-    if (!AGENT_PATHS.test(url.pathname) || request.method === 'OPTIONS' || !env.DB) {
+    if (!BRIDGED_PATHS.test(url.pathname) || request.method === 'OPTIONS' || !env.DB) {
       return base.fetch(request, env, ctx);
     }
     try {
@@ -148,12 +197,12 @@ export default {
       routesPromise ??= loadRoutes(env).catch((e) => { routesPromise = null; throw e; });
       for (const route of await routesPromise) {
         const match = route.method === request.method && url.pathname.match(route.pattern);
-        if (match) return await runRoute(request, url, route, match);
+        if (match) return await runRoute(request, url, await validatedHeaders(request, url, env, ctx), route, match);
       }
       return base.fetch(request, env, ctx);
     } catch (e: any) {
-      console.error('[agentes]', e?.stack || e?.message || e);
-      return Response.json({ ok: false, error: 'Erro interno no sistema de agentes.' }, { status: 500 });
+      console.error('[ponte]', e?.stack || e?.message || e);
+      return Response.json({ ok: false, error: 'Erro interno no servidor.' }, { status: 500 });
     }
   },
 };
