@@ -5,6 +5,7 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { initGlobalErrorListeners } from './services/errorLoggingService';
 import './index.css';
+import './light-theme-fixes.css';
 
 initGlobalErrorListeners();
 
