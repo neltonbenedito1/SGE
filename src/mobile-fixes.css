@@ -1,0 +1,59 @@
+/* Correcções para telemóvel: barra de topo duplicada e menu de notificações. */
+@media (max-width: 767px) {
+  /* Super Admin: a barra escura já tem o sino e o modo escuro, por isso escondem-se as cópias da
+     barra de título. O menu que abre é o completo (com "Enviar"), e nunca os dois ao mesmo tempo. */
+  div:has(> div > button.bg-slate-100[title="Notificações"]) > div:has(> button[role="switch"]),
+  button.bg-slate-100[title="Notificações"] {
+    display: none !important;
+  }
+  body:has(button.bg-slate-100[title="Notificações"]) div[class*="md:hidden"].sticky.h-16 div:has(> button[title="Notificações"]) > div {
+    display: none !important;
+  }
+
+  /* Barra escura: tudo tem de caber num ecrã estreito */
+  div[class*="md:hidden"].sticky.h-16 { padding-inline: 0.625rem !important; }
+  div[class*="md:hidden"].sticky.h-16 div { gap: 0.375rem !important; min-width: 0; }
+  div[class*="md:hidden"].sticky.h-16 div:has(> button[role="switch"]) > span { display: none !important; }
+  div[class*="md:hidden"].sticky.h-16 > div:nth-child(2) { flex-shrink: 1 !important; }
+
+  /* O interruptor não deve herdar a altura mínima dos botões tácteis */
+  button[role="switch"][class*="w-10"] {
+    min-height: 0 !important;
+    min-width: 2.5rem !important;
+    height: 1.25rem !important;
+    padding: 0 !important;
+  }
+
+  /* Menu de notificações: dentro do ecrã e com fundo opaco */
+  html body div:has(> button[title="Notificações"]) > div.absolute:not(#_):not(#__) {
+    position: fixed !important;
+    top: calc(4.25rem + env(safe-area-inset-top, 0px)) !important;
+    left: 0.75rem !important;
+    right: 0.75rem !important;
+    width: auto !important;
+    max-height: calc(100dvh - 5.5rem) !important;
+    overflow-y: auto !important;
+    margin: 0 !important;
+  }
+}
+
+/* Fundo opaco do menu. Fica na camada "theme" porque os estilos de vidro do index.css usam
+   !important dentro de camadas, e aí só uma camada anterior os consegue substituir. */
+@layer theme {
+  @media (max-width: 767px) {
+    div:has(> button[title="Notificações"]) > div.absolute {
+      background: #0f172a !important;
+      background-color: #0f172a !important;
+      backdrop-filter: none !important;
+    }
+    html[data-theme="light"] div:has(> button[title="Notificações"]) > div.absolute {
+      background: #ffffff !important;
+      background-color: #ffffff !important;
+    }
+  }
+}
+
+/* Título das notificações por ler legível no tema escuro (aplica-se a qualquer largura). */
+html[data-theme="dark"] div:has(> button[title="Notificações"]) > div.absolute .text-indigo-900 {
+  color: #e0e7ff !important;
+}

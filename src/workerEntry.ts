@@ -1,7 +1,7 @@
 /**
  * Entrada do Worker.
  *
- * As rotas da Central de Atendimento, dos Agentes, da FAQ e a lista de super administradores foram
+ * As rotas de atendimento, dos Agentes, da FAQ, das métricas e a lista de super administradores foram
  * escritas para Express e só existiam no servidor Node, por isso em produção respondiam 404.
  * Este ficheiro monta as mesmas rotas dentro do Worker; tudo o resto segue para `src/worker.ts`.
  */
@@ -12,7 +12,7 @@ import { ensureSessionSecret } from './worker/sessionSecret';
 type Handler = (req: any, res: any, next: (err?: unknown) => void) => unknown;
 interface Route { method: string; pattern: RegExp; keys: string[]; handlers: Handler[] }
 
-const BRIDGED_PATHS = /^\/api\/(superadmin\/(assistant\/|faq\/|list-admins$)|faq\/|webhooks\/)/;
+const BRIDGED_PATHS = /^\/api\/(superadmin\/(assistant\/|faq\/|list-admins$)|faq\/|support\/|webhooks\/|observability\/metrics$)/;
 
 let routesPromise: Promise<Route[]> | null = null;
 
@@ -27,6 +27,10 @@ async function loadRoutes(env: any): Promise<Route[]> {
     const id = nativeSetInterval(...args);
     return { id, unref() {}, ref() {} };
   }) as any;
+  // O Worker não implementa `process.cpuUsage`, que o módulo de métricas chama ao ser importado.
+  const proc = process as any;
+  try { proc.cpuUsage(); } catch { proc.cpuUsage = () => ({ user: 0, system: 0 }); }
+
   const modules = await Promise.all([
     import('../server/routes/supportTeamRoutes'),
     import('../server/routes/supportTicketRoutes'),
@@ -34,8 +38,12 @@ async function loadRoutes(env: any): Promise<Route[]> {
     import('../server/routes/supportDistributionRoutes'),
     import('../server/routes/supportAnalyticsRoutes'),
     import('../server/routes/faqRoutes'),
-  ]).finally(() => { globalThis.setInterval = nativeSetInterval; });
-  const { requireAuth, getFirestoreInstance } = await import('../server/middleware/auth');
+  ]);
+  const { requireAuth, requireRole, getFirestoreInstance } = await import('../server/middleware/auth');
+  const { getObservabilitySnapshot } = await import('../server/services/observability');
+  const { getQueueMetricsSnapshot } = await import('../server/services/asyncJobQueue');
+  const { getCircuitBreakersSnapshot } = await import('../server/services/circuitBreaker');
+  globalThis.setInterval = nativeSetInterval;
   const routes: Route[] = [];
   const add = (method: string) => (path: string, ...handlers: Handler[]) => {
     const keys: string[] = [];
@@ -72,6 +80,17 @@ async function loadRoutes(env: any): Promise<Route[]> {
         };
       }),
     });
+  });
+  // Os contadores em memória referem-se à instância do Worker que responde ao pedido.
+  app.get('/api/observability/metrics', requireAuth, requireRole(['super_admin', 'admin', 'tenant_admin', 'director']), async (req: any, res: any) => {
+    res.set('Cache-Control', 'no-store');
+    return res.json(getObservabilitySnapshot({
+      callerRole: req.user.role,
+      callerTenantId: req.user.tenant_id,
+      queue: await getQueueMetricsSnapshot(),
+      circuitBreakers: getCircuitBreakersSnapshot(),
+      emitAlertLogs: false,
+    }));
   });
   return routes;
 }
@@ -157,7 +176,10 @@ async function runRoute(request: Request, url: URL, headers: Record<string, stri
       set statusCode(code: number) { status = code; },
       status(code: number) { status = code; return res; },
       setHeader(name: string, value: unknown) { out.set(name, String(value)); return res; },
-      set(name: string, value: unknown) { return res.setHeader(name, value); },
+      set(name: any, value?: unknown) {
+        if (typeof name === 'object') { for (const [k, v] of Object.entries(name)) out.set(k, String(v)); return res; }
+        return res.setHeader(name, value);
+      },
       getHeader: (name: string) => out.get(name) ?? undefined,
       on: () => res,
       json(data: unknown) { out.set('Content-Type', 'application/json; charset=utf-8'); return finish(JSON.stringify(data)); },

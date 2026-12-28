@@ -6,6 +6,7 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { initGlobalErrorListeners } from './services/errorLoggingService';
 import './index.css';
 import './light-theme-fixes.css';
+import './mobile-fixes.css';
 
 initGlobalErrorListeners();
 
