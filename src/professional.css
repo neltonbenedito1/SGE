@@ -1,0 +1,81 @@
+/* Carregamento padrão e aspecto sóbrio para os painéis. Não altera funcionalidades. */
+
+/* ---------- Carregamento: logótipo + barra, sem texto ---------- */
+.sge-loader,
+div.fixed[class*="z-[9999]"] > div:has(> div.animate-spin[class*="border-4"]),
+div[class*="py-20"]:has(> svg.animate-spin):has(> p) {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 28px !important;
+}
+.sge-loader { min-height: 220px; width: 100%; }
+.sge-loader-full { position: fixed; inset: 0; z-index: 9999; min-height: 0; background: var(--bg-base, #fff); }
+div.fixed[class*="z-[9999]"] > div:has(> div.animate-spin[class*="border-4"]), div[class*="py-20"]:has(> svg.animate-spin):has(> p) { background: transparent !important; border: 0 !important; box-shadow: none !important; }
+div.fixed[class*="z-[9999]"] > div:has(> div.animate-spin[class*="border-4"]) > *, div[class*="py-20"]:has(> svg.animate-spin):has(> p) > * { display: none !important; }
+.sge-loader::before,
+div.fixed[class*="z-[9999]"] > div:has(> div.animate-spin[class*="border-4"])::before,
+div[class*="py-20"]:has(> svg.animate-spin):has(> p)::before {
+  content: "";
+  width: 72px;
+  height: 72px;
+  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20160%20160%22%3E%3Cpath%20d%3D%22M80%2030L138%2052%2080%2074%2022%2052ZM45%2060v18c0%2017%2070%2017%2070%200V60%22%20fill%3D%22%231E66F5%22/%3E%3Cpath%20d%3D%22M80%2052l42%206v30%22%20fill%3D%22none%22%20stroke%3D%22%231E66F5%22%20stroke-width%3D%223.5%22/%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2280%22%20r%3D%2214%22%20fill%3D%22%231E66F5%22/%3E%3Cpath%20d%3D%22M80%20105C55%2090%2028%20100%2024%20115v27c4-15%2031-25%2056-10Z%22%20fill%3D%22%231E66F5%22/%3E%3Cpath%20d%3D%22M80%20105c25-15%2052-5%2056%2010v27c-4-15-31-25-56-10Z%22%20fill%3D%22%2310B981%22/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.sge-loader::after,
+div.fixed[class*="z-[9999]"] > div:has(> div.animate-spin[class*="border-4"])::after,
+div[class*="py-20"]:has(> svg.animate-spin):has(> p)::after {
+  content: "";
+  width: 180px;
+  height: 4px;
+  border-radius: 4px;
+  background: linear-gradient(currentColor, currentColor) left / 0% 100% no-repeat, rgba(128, 128, 128, 0.25);
+  color: var(--text-primary, #111);
+  animation: sge-progress 6s cubic-bezier(0.15, 0.6, 0.3, 1) forwards;
+}
+@keyframes sge-progress { to { background-size: 94% 100%; } }
+div.fixed[class*="z-[9999]"]:has(> div > div.animate-spin[class*="border-4"]) { background: var(--bg-base, #fff) !important; }
+
+/* ---------- Cartões sólidos em vez de "vidro" translúcido ---------- */
+:root[data-theme="dark"] {
+  --bg-surface: #111214;
+  --bg-surface-hover: #17181b;
+  --bg-surface-active: #1d1f23;
+  --bg-sidebar: #0b0c0e;
+  --bg-sidebar-header: #0b0c0e;
+  --bg-sidebar-footer: #0b0c0e;
+  --glass-bg: #111214;
+}
+:root[data-theme="light"] {
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f8fafc;
+  --bg-surface-active: #f1f5f9;
+  --glass-bg: #ffffff;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+:root { --shadow-glow: none; }
+
+/* Ocultar os subtítulos decorativos sob o título de cada painel */
+main div[class*="border-b"] > div > h1 + p { display: none !important; }
+
+/* A camada "theme" é a única que vence os !important definidos nas camadas do index.css */
+@layer theme {
+  /* Sem animações decorativas (os indicadores de botões continuam a rodar) */
+  :is(.animate-bounce, .animate-ping, .animate-pulse, .animate-in, [class*="animate-fade"]):not(.n8n-studio-root *) {
+    animation: none !important;
+  }
+  :is([class*="hover:scale-"], [class*="hover:-translate-y"], [class*="group-hover:scale-"]) {
+    scale: none !important;
+    translate: none !important;
+    transform: none !important;
+  }
+
+  /* Sem brilhos, manchas desfocadas nem efeitos neon */
+  * { backdrop-filter: none !important; text-shadow: none !important; }
+  :is(.blur-2xl, .blur-3xl):empty { display: none !important; }
+  :is([class*="shadow-indigo-"], [class*="shadow-blue-"], [class*="shadow-sky-"], [class*="shadow-emerald-"], [class*="shadow-rose-"], [class*="shadow-purple-"], [class*="shadow-violet-"], [class*="shadow-amber-"], [class*="shadow-cyan-"], [class*="drop-shadow"]) {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12) !important;
+    filter: none !important;
+  }
+  button[class*="bg-gradient-to-"] { background-image: none !important; background-color: #1d4ed8 !important; color: #fff !important; }
+}

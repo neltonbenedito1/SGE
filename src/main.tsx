@@ -7,6 +7,7 @@ import { initGlobalErrorListeners } from './services/errorLoggingService';
 import './index.css';
 import './light-theme-fixes.css';
 import './mobile-fixes.css';
+import './professional.css';
 
 initGlobalErrorListeners();
 

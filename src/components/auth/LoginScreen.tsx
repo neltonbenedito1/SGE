@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from 'react';
-import { ArrowRight, Eye, EyeOff, KeyRound, Loader2, ShieldCheck, School, Users, BarChart3 } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import { SysEduLogo } from '../SysEduLogo';
 import { PasswordPolicyIndicator } from '../PasswordPolicyIndicator';
 
@@ -27,12 +27,6 @@ export interface LoginScreenProps {
   onToggleTheme: () => void;
 }
 
-const HIGHLIGHTS = [
-  { icon: School, title: 'Escolas, institutos e universidades', text: 'Cada instituição com os seus formulários, regimes e módulos.' },
-  { icon: Users, title: 'Perfis com acessos próprios', text: 'Direção, docentes, estudantes e encarregados num único sistema.' },
-  { icon: BarChart3, title: 'Pautas, finanças e relatórios', text: 'Acompanhe resultados e pagamentos em tempo real.' },
-];
-
 export function LoginScreen(props: LoginScreenProps) {
   const {
     isDark, t, email, password, loading, error, canBootstrap, bootstrapMode, bootstrapName, bootstrapConfirm,
@@ -49,34 +43,10 @@ export function LoginScreen(props: LoginScreenProps) {
   const muted = isDark ? 'text-slate-400' : 'text-slate-600';
 
   return (
-    <div className={`fixed inset-0 z-[9980] grid grid-cols-1 overflow-y-auto overscroll-contain lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] ${isDark ? 'bg-[#020617] text-slate-100' : 'bg-[#f8fafc] text-slate-900'}`}>
+    <div className={`fixed inset-0 z-[9980] grid grid-cols-1 overflow-y-auto overscroll-contain lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] ${isDark ? 'bg-[#020617] text-slate-100' : 'bg-[#f8fafc] text-slate-900'}`}>
       {/* Painel institucional */}
-      <div className="relative hidden flex-col justify-between overflow-hidden bg-gradient-to-br from-[#0D1B3D] via-[#12296b] to-[#1E66F5] p-12 text-white lg:flex">
-        <div className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full" style={{ background: 'radial-gradient(closest-side, rgba(255,255,255,0.16), transparent)' }} />
-        <div className="pointer-events-none absolute -bottom-32 -left-16 h-96 w-96 rounded-full" style={{ background: 'radial-gradient(closest-side, rgba(52,211,153,0.22), transparent)' }} />
-        <SysEduLogo variant="negative" size={40} />
-        <div className="relative space-y-8">
-          <div className="space-y-3">
-            <h1 className="text-4xl font-bold leading-tight tracking-tight">{t('Gestão educacional, simples e segura.')}</h1>
-            <p className="max-w-md text-base leading-relaxed text-blue-100">
-              {t('Uma plataforma para matrículas, avaliações, presenças e finanças da sua instituição.')}
-            </p>
-          </div>
-          <ul className="space-y-5">
-            {HIGHLIGHTS.map(({ icon: Icon, title, text }) => (
-              <li key={title} className="flex gap-4">
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/12 ring-1 ring-white/20">
-                  <Icon className="h-5 w-5" aria-hidden />
-                </span>
-                <div>
-                  <p className="text-sm font-semibold">{t(title)}</p>
-                  <p className="text-sm text-blue-100/85">{t(text)}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-        <p className="relative text-xs text-blue-200/80">© {new Date().getFullYear()} SysEdu</p>
+      <div className="hidden items-center justify-center bg-[#0D1B3D] p-12 lg:flex">
+        <SysEduLogo variant="negative" size={56} />
       </div>
 
       {/* Formulário */}
@@ -86,15 +56,10 @@ export function LoginScreen(props: LoginScreenProps) {
             <SysEduLogo variant={isDark ? 'negative' : 'full'} size={36} />
           </div>
 
-          <header className="space-y-1.5">
+          <header>
             <h2 className="text-2xl font-bold tracking-tight">
               {bootstrapMode ? t('Criar o super administrador') : t('Iniciar sessão')}
             </h2>
-            <p className={`text-sm ${muted}`}>
-              {bootstrapMode
-                ? t('O sistema ainda não tem super administrador. Defina as credenciais da conta principal.')
-                : t('Introduza as suas credenciais para aceder ao sistema.')}
-            </p>
           </header>
 
           {canBootstrap && (
@@ -179,7 +144,7 @@ export function LoginScreen(props: LoginScreenProps) {
             <button
               type="submit"
               disabled={loading}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-600/25 transition hover:bg-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/60 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 focus:ring-offset-transparent"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/60 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 focus:ring-offset-transparent"
             >
               {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : bootstrapMode ? <ShieldCheck className="h-4 w-4" aria-hidden /> : null}
               {bootstrapMode ? t('Criar super administrador') : t('Entrar')}
@@ -188,7 +153,7 @@ export function LoginScreen(props: LoginScreenProps) {
           </form>
 
           <div className={`flex flex-col items-start justify-between gap-2 rounded-xl border px-4 py-3 text-sm sm:flex-row sm:items-center ${isDark ? 'border-slate-800 bg-[#0f172a]' : 'border-slate-200 bg-[#ffffff]'}`}>
-            <span className={muted}>{t('A sua instituição ainda não está registada?')}</span>
+            <span className={muted}>{t('Nova instituição?')}</span>
             <button type="button" onClick={props.onRegisterInstitution} className="font-semibold text-blue-500 hover:text-blue-400">
               {t('Registar instituição')}
             </button>
