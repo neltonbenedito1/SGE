@@ -1,0 +1,27 @@
+/* Menu lateral no telemóvel e remoção do "Token mobile". */
+@media (max-width: 767px) {
+  /* Usa a altura realmente visível, para o rodapé não ficar atrás da barra do navegador. */
+  aside.fixed { height: 100dvh !important; max-height: 100dvh !important; bottom: auto !important; }
+  aside.fixed.translate-x-0 { z-index: 10000 !important; }
+  aside.fixed > div:nth-child(2) { min-height: 0; padding-block: 0.75rem !important; }
+  aside.fixed > div:last-child {
+    flex-shrink: 0;
+    gap: 0.5rem !important;
+    padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+/* Ecrãs muito baixos (telemóvel na horizontal): o menu inteiro passa a ter deslocamento. */
+@media (max-width: 767px) and (max-height: 560px) {
+  aside.fixed { overflow-y: auto !important; }
+  aside.fixed > div:nth-child(2) { flex: none !important; overflow: visible !important; }
+}
+
+/* Token mobile removido (o servidor também o recusa). */
+button[title*="Token App Mobile"],
+button[title*="Aplicativo Mobile"],
+button[title*="Token Mobile"],
+button[title*="Token de Acesso Mobile"],
+button:has(> svg.lucide-smartphone.text-indigo-400),
+div:has(> button > svg.lucide-smartphone):has(h4) {
+  display: none !important;
+}

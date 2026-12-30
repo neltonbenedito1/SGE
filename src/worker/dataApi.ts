@@ -16,7 +16,7 @@ export interface DataApiOptions<E> {
   resolvePrincipal: (request: Request, env: E) => Promise<Principal | null>;
 }
 
-export function createDataApi<E>(options: DataApiOptions<E>) {
+export function createDataApi<E extends object>(options: DataApiOptions<E>) {
   const api = new Hono<{ Bindings: E }>();
 
   async function handle(c: any, fn: (db: D1Like, principal: Principal | null, body: any) => Promise<unknown>) {

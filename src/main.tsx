@@ -8,8 +8,11 @@ import './index.css';
 import './light-theme-fixes.css';
 import './mobile-fixes.css';
 import './professional.css';
+import './sidebar-fixes.css';
+import { startDomTranslation } from './domTranslate';
 
 initGlobalErrorListeners();
+startDomTranslation();
 
 const rootElement = document.getElementById('root');
 
