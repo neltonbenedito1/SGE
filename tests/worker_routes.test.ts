@@ -20,6 +20,7 @@ async function call(method: string, path: string, body?: any, token?: string) {
     env,
     req: {
       url: 'https://example.test' + path,
+      raw: { headers: new Headers(headers) },
       header: (n: string) => headers[n.toLowerCase()],
       json: async () => body ?? {},
     },
