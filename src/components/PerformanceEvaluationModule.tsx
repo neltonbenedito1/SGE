@@ -897,9 +897,7 @@ export function PerformanceEvaluationModule({
               <Trophy className="w-6 h-6 text-amber-500" />
               Galeria dos Melhores Estudantes
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Reconhecimento institucional baseado nos critérios de notas ponderadas, assiduidade rigorosa, assiduidade em biblioteca e conduta exemplar.
-            </p>
+            
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">

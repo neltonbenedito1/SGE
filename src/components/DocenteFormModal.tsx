@@ -400,9 +400,7 @@ export default function DocenteFormModal({
                   {completenessPercentage}% Completo
                 </span>
               </div>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Gestão estruturada de informações pessoais, vínculos profissionais e formação académica.
-              </p>
+              
             </div>
           </div>
 
@@ -1011,9 +1009,7 @@ export default function DocenteFormModal({
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
                   Informações Adicionais do Docente
                 </h4>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Preencha os campos adicionais configurados para o cadastro de docentes.
-                </p>
+                
               </div>
 
               <CustomFieldsRenderer

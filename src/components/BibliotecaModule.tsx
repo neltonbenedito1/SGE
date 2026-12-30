@@ -888,9 +888,7 @@ export const BibliotecaModule: React.FC<BibliotecaModuleProps> = ({
             <Library className="w-6 h-6 text-indigo-400" />
             <h1 className="text-xl font-bold tracking-tight">Biblioteca Transversal</h1>
           </div>
-          <p className="text-indigo-200 text-xs mt-1 max-w-2xl">
-            Acervo global da instituição. Todos os livros cadastrados ficam disponíveis para todas as escolas, facilitando o compartilhamento de materiais pedagógicos.
-          </p>
+          
         </div>
         
         {isAdmin && (
@@ -1354,7 +1352,7 @@ export const BibliotecaModule: React.FC<BibliotecaModuleProps> = ({
           >
             <div>
               <h2 className="text-base font-bold text-slate-800">Meu Progresso de Leitura</h2>
-              <p className="text-slate-400 text-xs mt-0.5">Acompanhe onde você parou de ler em cada obra cadastrada.</p>
+              
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

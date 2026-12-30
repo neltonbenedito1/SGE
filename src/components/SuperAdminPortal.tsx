@@ -4170,9 +4170,7 @@ export default function SuperAdminPortal({
                   <h3 className="font-bold font-sans text-lg text-slate-900 font-sans flex items-center gap-2">
                     <History className="text-indigo-600 w-5 h-5" /> Trilha de Auditoria (Logs)
                   </h3>
-                  <p className="text-slate-400 text-sm">
-                    Histórico de ações críticas registradas na camada Super Admin em tempo real.
-                  </p>
+                  
                 </div>
 
                 <VirtualList

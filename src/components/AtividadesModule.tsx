@@ -1406,9 +1406,7 @@ export const AtividadesModule: React.FC<AtividadesModuleProps> = ({
                   </span>
                 )}
               </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Centralização de tarefas com controle hierárquico, resolução dinâmica de responsáveis e auditoria de conclusão
-              </p>
+              
             </div>
           </div>
 

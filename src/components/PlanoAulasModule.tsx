@@ -1695,7 +1695,7 @@ export const PlanoAulasModule: React.FC<PlanoAulasModuleProps> = ({
                 <h4 className="font-extrabold text-slate-850 text-sm">
                   {t('notificar_confirm_title') || 'Notificar Aula Pendente'}
                 </h4>
-                <p className="text-[11px] text-slate-400">Regularização de tópico programático saltado</p>
+                
               </div>
             </div>
 

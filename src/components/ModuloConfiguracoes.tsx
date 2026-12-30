@@ -404,9 +404,7 @@ export const ModuloConfiguracoes: React.FC<ModuloConfiguracoesProps> = ({
               </h2>
               {renderRefreshButton && renderRefreshButton('Configurações')}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              Parametrização independente por módulo com isolamento por instituição.
-            </p>
+            
           </div>
         </div>
 

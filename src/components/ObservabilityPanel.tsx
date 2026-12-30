@@ -459,9 +459,7 @@ export const ObservabilityPanel: React.FC = () => {
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
               Latência e Erros por Tenant
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Percentis calculados na janela ativa por identificador de tenant
-            </p>
+            
           </div>
           <div className="relative w-full sm:w-64">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />

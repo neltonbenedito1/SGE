@@ -1070,7 +1070,7 @@ export const SupportDistributionPanel: React.FC<SupportDistributionPanelProps> =
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">{t('distribution.sim_title')}</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{t('distribution.sim_subtitle')}</p>
+                
               </div>
               <button
                 type="button"

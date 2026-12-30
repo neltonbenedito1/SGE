@@ -374,9 +374,7 @@ export const CursosModule: React.FC<CursosModuleProps> = ({
               {isInstituto ? 'Qualificações Técnicas & Módulos' : isUniversidade ? 'Cursos de Graduação & Cadeiras' : 'Cursos & Planos Curriculares'}
             </h2>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Gestão curricular com directores de curso, cadeiras curriculares, créditos ECTS e sincronização em tempo real de estudantes matriculados.
-          </p>
+          
         </div>
 
         {hasPermission('classes', 'criar') && (

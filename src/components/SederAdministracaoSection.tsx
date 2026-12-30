@@ -435,9 +435,7 @@ export function SederAdministracaoSection({
                   Exclusivo Painel Super Admin
                 </span>
               </div>
-              <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                Cadastro de administradores globais, consulta de privilégios e transferência de titularidade soberana.
-              </p>
+              
             </div>
           </div>
 
@@ -857,9 +855,7 @@ export function SederAdministracaoSection({
                 <Users className="w-5 h-5 text-blue-400" />
                 <span>Superadministradores Registrados</span>
               </h2>
-              <p className="text-xs text-slate-400 mt-1">
-                Contas com permissão de Super Admin registadas no sistema.
-              </p>
+              
             </div>
             <button
               type="button"

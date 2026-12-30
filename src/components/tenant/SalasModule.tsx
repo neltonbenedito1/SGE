@@ -39,7 +39,7 @@ export const SalasModule: React.FC<SalasModuleProps> = ({
         <div className="flex items-center gap-2">
           <div>
             <h3 className="font-bold text-slate-800 text-lg">Salas de Aula</h3>
-            <p className="text-xs text-slate-400 mt-0.5">Gerenciamento de espaços físicos e laboratórios para agendamento.</p>
+            
           </div>
           {renderModuleRefreshButton('Salas')}
         </div>

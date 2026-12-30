@@ -991,9 +991,7 @@ export function AnalyticsModule({
             <h2 className="text-2xl md:text-3xl font-black tracking-tight font-sans">
               Portal Analítico de Rendimento Escolar
             </h2>
-            <p className="text-indigo-200 text-sm max-w-2xl leading-relaxed">
-              Consulte dados unificados e relatórios automatizados de assiduidade, médias de disciplinas e desempenho populacional de docentes e estudantes.
-            </p>
+            
           </div>
           
           <div className="flex gap-2.5 self-start md:self-center">
@@ -1313,9 +1311,7 @@ export function AnalyticsModule({
                     <h3 className="text-2xl font-black text-slate-900 dark:text-white font-sans">{totalSalasCapacidade} <span className="text-xs font-normal text-slate-400">vagas</span></h3>
                     <span className="text-xs font-bold text-sky-600 dark:text-sky-400">~{capacityPerModule} / módulo</span>
                   </div>
-                  <p className="text-[10px] text-slate-400 mt-2">
-                    Média distribuída conforme carga de salas operacionais.
-                  </p>
+                  
                 </div>
               </div>
             )}
@@ -1383,7 +1379,7 @@ export function AnalyticsModule({
                 <div className="mt-4 flex items-end justify-between">
                   <div>
                     <h3 className="text-3xl font-black text-slate-900 dark:text-white font-sans">{approvalRatePercent}%</h3>
-                    <p className="text-[10px] font-bold text-indigo-500 mt-1">Sinalização de Desempenho</p>
+                    
                   </div>
                   <div className={`w-3 h-3 rounded-full ${approvalRatePercent >= 75 ? 'bg-emerald-500 shadow-md shadow-emerald-500/20' : approvalRatePercent >= 50 ? 'bg-amber-400' : 'bg-rose-500 animate-pulse'}`} />
                 </div>
@@ -1569,7 +1565,7 @@ export function AnalyticsModule({
                 <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                   <ShieldAlert className="w-4.5 h-4.5 text-indigo-600" /> Rendimento de Pautas
                 </h3>
-                <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Percentagem consolidada de aprovações</p>
+                
               </div>
 
               <div className="h-56 flex items-center justify-center relative my-4">
@@ -1628,7 +1624,7 @@ export function AnalyticsModule({
                 <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                   <School className="w-4.5 h-4.5 text-emerald-600" /> Desempenho por Instituição
                 </h3>
-                <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Comparativo de média de notas pedagógicas</p>
+                
               </div>
 
               <div className="h-64 my-4">
@@ -1668,7 +1664,7 @@ export function AnalyticsModule({
                 <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                   <Users className="w-4.5 h-4.5 text-amber-600" /> Demografia discente
                 </h3>
-                <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Proporção por gênero auto-declarado no cadastro</p>
+                
               </div>
 
               <div className="grid grid-cols-2 gap-4 items-center my-4">
@@ -1717,7 +1713,7 @@ export function AnalyticsModule({
                 <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                   <TrendingDown className="w-4.5 h-4.5 text-rose-500" /> Taxa de Abandono e Evasão
                 </h3>
-                <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Indicador de desistência de matrículas</p>
+                
               </div>
 
               <div className="flex items-center gap-6 my-4">
@@ -1752,7 +1748,7 @@ export function AnalyticsModule({
                 <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                   <BarChart3 className="w-4.5 h-4.5 text-emerald-600" /> Médias Pedagógicas por Disciplina
                 </h3>
-                <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Nota média obtida em cada disciplina ativa do período</p>
+                
               </div>
               <div className="h-64 my-6">
                 {subjectAvgChartData.length === 0 ? (
@@ -1781,7 +1777,7 @@ export function AnalyticsModule({
                 <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                   <TrendingUp className="w-4.5 h-4.5 text-indigo-600" /> Evolução de Médias no Tempo
                 </h3>
-                <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Monitoria semanal do rendimento pedagógico</p>
+                
               </div>
               <div className="h-52 my-4">
                 <ResponsiveContainer width="100%" height="100%">
@@ -1897,7 +1893,7 @@ export function AnalyticsModule({
                 <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                   <Activity className="w-4.5 h-4.5 text-emerald-600" /> Aulas Planeadas vs. Ministradas por Docente
                 </h3>
-                <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Indicador de cumprimento de carga horária letiva</p>
+                
               </div>
 
               <div className="h-64">
@@ -1958,7 +1954,7 @@ export function AnalyticsModule({
               <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                 <Calendar className="w-4.5 h-4.5 text-indigo-600" /> Ocupação de Salas de Aula
               </h3>
-              <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Eficiência de horários e taxa de ocupação física por período</p>
+              
             </div>
 
             <div className="grid grid-cols-6 gap-2 text-center text-xs font-bold font-mono">
@@ -2118,7 +2114,7 @@ export function AnalyticsModule({
                 <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                   <TrendingUp className="w-4.5 h-4.5 text-amber-600" /> Leitores Frequentes
                 </h3>
-                <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Estudantes com maior assiduidade na plataforma digital</p>
+                
               </div>
 
               <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
@@ -2154,7 +2150,7 @@ export function AnalyticsModule({
                 <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
                   <FileText className="w-4.5 h-4.5 text-indigo-600" /> Histórico de Relatórios
                 </h3>
-                <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">Histórico consolidado mensal ordenado</p>
+                
               </div>
               <button
                 onClick={handleGenerateMonthlyReport}
@@ -2212,7 +2208,7 @@ export function AnalyticsModule({
                       Visualização Online Ativa
                     </span>
                     <h3 className="font-black text-slate-800 dark:text-white text-base mt-2">{selectedReport.titulo}</h3>
-                    <p className="text-[10px] text-slate-400 mt-1">Geração automática de fim de período consolidado</p>
+                    
                   </div>
                   <button
                     onClick={() => downloadSpecificReportPDF(selectedReport)}
@@ -2277,9 +2273,7 @@ export function AnalyticsModule({
             <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
               <History className="w-4.5 h-4.5 text-rose-500" /> Logs de Auditoria e Conformidade
             </h3>
-            <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">
-              Rastreamento de acessos a dados sensíveis, exportação de PDFs/CSVs e alterações de relatórios para conformidade LGPD/RGPD.
-            </p>
+            
           </div>
 
           <div className="overflow-x-auto max-h-[450px] overflow-y-auto">

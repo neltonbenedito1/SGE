@@ -375,7 +375,7 @@ export const SupportAnalyticsPanel: React.FC<SupportAnalyticsPanelProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">{t('analytics.chart_volume_title')}</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{t('analytics.chart_volume_subtitle')}</p>
+            
           </div>
           {report && (
             <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">

@@ -87,9 +87,7 @@ export const ProvinciasModule: React.FC<ProvinciasModuleProps> = ({
             </h3>
             {renderModuleRefreshButton('Províncias')}
           </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Cadastro automático baseado na sede e sucursais da instituição.
-          </p>
+          
         </div>
 
         {/* Botão de sincronização automática */}

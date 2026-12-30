@@ -891,9 +891,7 @@ export const GlobalPermissionsModule: React.FC<GlobalPermissionsModuleProps> = (
                   <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
                     Nova Categoria de Utilizador
                   </h3>
-                  <p className="text-xs text-slate-500">
-                    Cadastre um novo perfil de autorização no sistema.
-                  </p>
+                  
                 </div>
               </div>
 

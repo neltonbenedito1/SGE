@@ -264,9 +264,7 @@ export default function ProcessoIndividualModule({
                 Alunos & Docentes
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Gestão integrada de dossiers individuais, documentação comprobatória e fluxos processuais institucionais.
-            </p>
+            
           </div>
         </div>
 
@@ -1010,9 +1008,7 @@ export default function ProcessoIndividualModule({
                   <h3 className="font-bold text-white text-base">
                     {editingProcessoDocente ? 'Analisar Processo do Docente' : 'Novo Processo Funcional do Docente'}
                   </h3>
-                  <p className="text-[11px] text-slate-400">
-                    Abertura e tramitação de processos e ocorrências de docentes.
-                  </p>
+                  
                 </div>
               </div>
               <button

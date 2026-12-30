@@ -524,7 +524,7 @@ export function SuperAdminFinancePanel({
           <h2 className="text-xl font-extrabold font-sans text-slate-950 dark:text-white uppercase tracking-wider flex items-center gap-2">
             <DollarSign className="w-6 h-6 text-indigo-600" /> Painel Financeiro Geral
           </h2>
-          <p className="text-slate-400 text-xs">Administre as assinaturas SaaS, gateways de pagamento, contas bancárias do super administrador e ajustes de contrato.</p>
+          
         </div>
 
         <div className="flex bg-slate-100 dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200/50 dark:border-slate-800/60 max-w-max self-start sm:self-center">
@@ -826,9 +826,7 @@ export function SuperAdminFinancePanel({
                   <h3 className="text-lg font-black text-white flex items-center gap-2">
                     Stripe SaaS Integration Engine
                   </h3>
-                  <p className="text-xs text-slate-400">
-                    Processador global de faturamento recorrente, webhooks e compliance PCI-DSS.
-                  </p>
+                  
                 </div>
               </div>
 
@@ -875,7 +873,7 @@ export function SuperAdminFinancePanel({
             <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h4 className="font-extrabold text-slate-900 dark:text-white text-sm">Gestão de Assinaturas Stripe por Instituição</h4>
-                <p className="text-xs text-slate-400">Controle o status de cobrança recorrente e cartões associados a cada colégio.</p>
+                
               </div>
               <span className="text-xs font-bold text-slate-500 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full">
                 {productionTenants.length} Escolas
@@ -960,7 +958,7 @@ export function SuperAdminFinancePanel({
                 <h3 className="font-bold text-slate-900 dark:text-white text-base flex items-center gap-2">
                   <Building className="w-5 h-5 text-indigo-600" /> Contas Bancárias Plataforma
                 </h3>
-                <p className="text-slate-400 text-xs">Contas bancárias oficiais para o recebimento de transferências das instituições parceiras.</p>
+                
               </div>
               <button
                 onClick={() => setIsBankModalOpen(true)}

@@ -1142,9 +1142,7 @@ export const AiAgentsPanel: React.FC<AiAgentsPanelProps> = ({
                         {countEnabledCapabilities(formCapabilities)}/{AI_CAPABILITIES_CATALOG.length}
                       </span>
                     </h4>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('aiAgents.capabilities_subtitle')}
-                    </p>
+                    
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">

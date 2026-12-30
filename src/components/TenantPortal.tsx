@@ -9423,9 +9423,7 @@ export default function TenantPortal({
                           : 'Classes Escolares (Anos Académicos)')
                     : (VIEW_KEY_TITLES[activeTab.toLowerCase()] || activeTab)}
                 </h1>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-semibold">
-                  Ambiente isolado e seguro da instituição escolar.
-                </p>
+                
               </div>
               <div className="flex items-center gap-4 flex-wrap">
                 {/* Language Switcher */}
@@ -9792,9 +9790,7 @@ export default function TenantPortal({
                     <h2 className="text-2xl md:text-3xl font-black tracking-tight">
                       Olá, Prof. {loggedInUserName}! ‍
                     </h2>
-                    <p className="text-slate-300 text-sm max-w-xl">
-                      Seu portal de docência integrado. Gerencie suas turmas, lance notas (Pautas) de seus alunos e acompanhe seu calendário acadêmico.
-                    </p>
+                    
                   </div>
                 </div>
 
@@ -10115,7 +10111,7 @@ export default function TenantPortal({
                                 <BarChart3 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                                 Aproveitamento Académico em Tempo Real
                               </h3>
-                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Situação real dos alunos baseada nas pautas e avaliações registradas.</p>
+                              
                             </div>
                             <span className="text-xs bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 px-3 py-1 rounded-full font-bold border border-indigo-100 dark:border-indigo-900/50">
                               {pautaCount} Pautas Avaliadas
@@ -10377,9 +10373,7 @@ export default function TenantPortal({
                        PAINEL DO ADMINISTRADOR
                     </div>
                     <h3 className="font-sans font-extrabold text-3xl tracking-tight">Análise Administrativa & Integridade</h3>
-                    <p className="text-sm text-slate-300 max-w-xl">
-                      Auditoria de consistência e conformidade do sistema de ensino. Monitore pendências críticas de estudantes, vínculos docentes, cadastro curricular e ativos bibliotecários.
-                    </p>
+                    
                   </div>
                 </div>
 
@@ -10838,7 +10832,7 @@ export default function TenantPortal({
                     <div className="flex items-center gap-2">
                       <div>
                         <h3 className="font-bold text-slate-800 text-lg">Salas de Aula</h3>
-                        <p className="text-xs text-slate-400 mt-0.5">Gerenciamento de espaços físicos e laboratórios para agendamento.</p>
+                        
                       </div>
                       {renderModuleRefreshButton('Salas')}
                     </div>
@@ -12224,7 +12218,7 @@ export default function TenantPortal({
                           <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-50 dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800">
                             <div>
                               <h4 className="font-bold text-slate-800 dark:text-white text-sm">Estudantes Inscritos no Plano de Faturação</h4>
-                              <p className="text-xs text-slate-500">Listagem consolidada de alunos e status de mensalidades</p>
+                              
                             </div>
                             <div className="flex items-center gap-2 max-w-sm w-full bg-white dark:bg-slate-950 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800">
                               <Search className="w-4 h-4 text-slate-400" />
@@ -13155,7 +13149,7 @@ export default function TenantPortal({
                         <div className="flex items-center gap-2">
                           <div>
                             <h3 className="font-extrabold text-slate-850 dark:text-slate-100 text-lg">Calendário, Horários & Férias</h3>
-                            <p className="text-xs text-slate-400 dark:text-slate-400 font-sans">Gerencie a grade horária semanal e o registro de férias das turmas.</p>
+                            
                           </div>
                           {renderModuleRefreshButton('Calendário')}
                         </div>
@@ -13209,7 +13203,7 @@ export default function TenantPortal({
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                             <div>
                               <h4 className="font-bold text-slate-700 dark:text-slate-200 text-sm">Visualização Semanal</h4>
-                              <p className="text-[11px] text-slate-400">Filtre por turma para consultar ou agendar as disciplinas e exames.</p>
+                              
                             </div>
                             <div className="flex items-center gap-3 flex-wrap self-start sm:self-center">
                               {turmas.length > 0 && (
@@ -13694,7 +13688,7 @@ export default function TenantPortal({
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                             <div>
                               <h4 className="font-bold text-slate-800 dark:text-slate-100 text-sm">Cronograma de Exames & Avaliações</h4>
-                              <p className="text-[11px] text-slate-400 dark:text-slate-400">Consulte, pesquise e agende datas oficiais de exames, provas e avaliações contínuas.</p>
+                              
                             </div>
                             <div className="flex items-center gap-2 flex-wrap">
                               {hasPermission('disciplinas', 'criar') && (
@@ -14715,7 +14709,7 @@ export default function TenantPortal({
                             <div className="flex items-center gap-2">
                               <div>
                                 <h3 className="font-extrabold text-slate-800 dark:text-slate-100 text-sm">Filtros da Pauta Geral</h3>
-                                <p className="text-[10px] text-slate-400">Filtre as notas consolidadas de todas as escolas do sistema em tempo real.</p>
+                                
                               </div>
                               {renderModuleRefreshButton('Pauta Geral')}
                             </div>
@@ -16185,9 +16179,7 @@ export default function TenantPortal({
                           <h4 className="text-2xl font-black text-white leading-tight">
                             {periodInVigor === 'fora' ? "Fora de Turno" : periodLabelMap[periodInVigor]}
                           </h4>
-                          <p className="text-xs text-indigo-150">
-                            Detectado automaticamente de acordo com o horário do servidor e tolerâncias escolares.
-                          </p>
+                          
                         </div>
                         <div className="mt-4 pt-4 border-t border-indigo-800/60 flex items-center justify-between text-xs text-indigo-200 z-10">
                           <span>Horário da Instituição (África/Maputo):</span>
@@ -22800,7 +22792,7 @@ export default function TenantPortal({
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div>
                 <h3 className="text-base font-bold text-white">Mais Módulos e Ações</h3>
-                <p className="text-[11px] text-slate-400">Acesse outros recursos e configurações do sistema.</p>
+                
               </div>
               <button
                 onClick={() => setIsMobileMoreOpen(false)}
@@ -23061,9 +23053,7 @@ export default function TenantPortal({
                 <h3 className="text-base font-extrabold text-slate-900 dark:text-white font-sans capitalize">
                   Guia do Módulo: {activeTab.replace('_', ' ')}
                 </h3>
-                <p className="text-[11px] text-slate-400">
-                  Instruções e boas práticas recomendadas para operação.
-                </p>
+                
               </div>
             </div>
 
