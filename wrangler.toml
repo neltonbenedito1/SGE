@@ -8,6 +8,10 @@ keep_vars = true
 [observability]
 enabled = true
 
+# Workers AI: tradução dos textos da interface.
+[ai]
+binding = "AI"
+
 # Permite ao diagnóstico mostrar qual versão do Worker está a responder.
 [version_metadata]
 binding = "CF_VERSION_METADATA"

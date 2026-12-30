@@ -10,9 +10,11 @@ import './mobile-fixes.css';
 import './professional.css';
 import './sidebar-fixes.css';
 import { startDomTranslation } from './domTranslate';
+import { startAutoTranslation } from './autoTranslate';
 
 initGlobalErrorListeners();
 startDomTranslation();
+startAutoTranslation();
 
 const rootElement = document.getElementById('root');
 
