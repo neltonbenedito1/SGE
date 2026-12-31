@@ -1,0 +1,62 @@
+/* Alinhamento de botões no telemóvel. */
+@layer theme {
+  /* Separadores: cada um mantém a largura do seu texto e a barra desliza, sem sobreposições */
+  main div[class*="overflow-x-auto"] > button:not(#_):not(.n8n-studio-root *) {
+    flex: 0 0 auto !important;
+    max-width: none !important;
+    white-space: nowrap;
+  }
+
+  /* Acções das tabelas sempre numa linha */
+  main table td div[class~="flex"]:has(> button):not(#_):not([class*="flex-col"]),
+  main table td div[class~="inline-flex"]:has(> button):not(#_):not([class*="flex-col"]) {
+    flex-wrap: nowrap !important;
+    align-items: center;
+    gap: 0.25rem !important;
+  }
+  main table td div[class~="flex"] > :is(button, span):has(> svg):not(#_) { flex-shrink: 0; }
+
+  @media (max-width: 767px) {
+    /* Botão de atualizar fica ao lado do título, alinhado à direita */
+    main div[class~="flex"]:has(> div:first-child :is(h2, h3)):has(> button:last-child):not([class*="flex-col"]):not(#_):not(#__) {
+      flex-wrap: nowrap !important;
+      align-items: flex-start;
+      justify-content: space-between;
+      width: 100%;
+    }
+    main div[class~="flex"]:has(> div:first-child :is(h2, h3)) > button:last-child:not([class*="px-"]):not(#_) {
+      flex-shrink: 0;
+      width: var(--ds-control);
+      height: var(--ds-control);
+      padding: 0 !important;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    main div:has(> div:first-child > div > h3) > div:first-child > div { flex-wrap: wrap; }
+  }
+
+  /* Ícones de acção da tabela com o mesmo tamanho (o botão inactivo também) */
+  main table td div[class~="flex"] > :is(button, span)[class*="p-1"]:not([class*="px-"]):has(> svg):not(#_) {
+    width: 2.25rem;
+    height: 2.25rem;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  @media (max-width: 767px) {
+    /* Rótulos compridos passam para duas linhas em vez de saírem do botão */
+    main button[class*="px-"]:not(#_):not(div[class*="overflow-x-auto"] > *) {
+      white-space: normal !important;
+      height: auto;
+      min-width: min-content !important;
+    }
+    /* Listas de selecção nunca ultrapassam o cartão */
+    main select:not(#_) { max-width: 100%; min-width: 0; }
+    main div[class~="flex"]:has(> select):not([class*="flex-col"]):not(#_) { flex-wrap: wrap !important; }
+  }
+}

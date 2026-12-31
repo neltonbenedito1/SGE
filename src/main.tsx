@@ -10,6 +10,7 @@ import './mobile-fixes.css';
 import './professional.css';
 import './sidebar-fixes.css';
 import './design-system.css';
+import './alignment-fixes.css';
 import { startDomTranslation } from './domTranslate';
 import { startAutoTranslation } from './autoTranslate';
 
