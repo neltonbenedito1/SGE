@@ -3,10 +3,11 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { uiStringsPlugin } from './scripts/uiStringsPlugin';
+import { perfPlugin } from './scripts/perfPlugin';
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), uiStringsPlugin()],
+    plugins: [react(), tailwindcss(), uiStringsPlugin(), perfPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
